@@ -21,6 +21,41 @@ npm run dev
 
 Open `http://localhost:5173`.
 
+## Video layar tunggu museum
+
+Setelah **5 menit tanpa interaksi pengunjung**, aplikasi menampilkan video
+museum memenuhi layar dan berulang. Sentuhan, klik, ketikan, geser sentuh, dan
+roda scroll memperbarui timer. Gerak mouse biasa dan animasi galeri tidak
+dianggap aktivitas. Satu sentuhan atau penekanan tombol menutup video dan
+mengembalikan beranda; gestur penutup tidak menekan tombol di belakangnya.
+
+Reset sesi pribadi **2 menit** tetap terpisah: pilihan/foto sesi ditinggalkan
+dibersihkan dan kamera dimatikan lebih dulu. Reset otomatis ini tidak menunda
+batas video lima menit. Proses generasi, pemeriksaan hasil, dan seluruh sesi
+hasil/QR (termasuk grace) dilindungi; setelah proses tersebut berakhir, timer
+video memperoleh lima menit baru. Video berhenti ketika tab disembunyikan,
+dan kembali ke tab memulai lima menit baru.
+
+Video awal diputar **tanpa suara** untuk mendukung autoplay kiosk, dengan rasio
+utuh (`contain`), tanpa crop atau permintaan fullscreen browser. Jika media
+gagal, autoplay ditolak, atau pemutaran menunggu lebih dari 12 detik, layar
+menampilkan gerbang/logo museum dan tetap dapat ditutup dengan satu sentuhan.
+Komputer kiosk tetap perlu diatur agar tidak tidur/mematikan layar otomatis;
+web tidak membangunkan perangkat yang sudah tidur.
+
+- Produksi: `public/assets/videos/museum-kartini-rembang-v1.mp4` (11.4 MB,
+  60.243 detik, H.264/AAC, 1280×720, 30 fps).
+- Sumber asli: `assets/sources/videos/photobooth-ai-museum-kartini-rembang.mp4`.
+  File kiriman di root dipindahkan ke direktori ini setelah verifikasi hash.
+- Manifest: `src/attract-video.js`; `npm run check` memeriksa hash MP4 produksi.
+  Video hanya di-remux secara lossless dengan metadata di depan agar bisa
+  diputar progresif; stream gambar dan audio tidak dikompresi ulang.
+
+File diputar dari aplikasi, tanpa embed atau permintaan YouTube. Sumber asli
+tidak ikut Docker; video produksi ikut `public`/build, dengan dukungan HTTP
+byte range. Saat mengganti video, gunakan nama versi baru dan perbarui manifest
+hash agar cache browser tetap sesuai.
+
 ## Deploy Docker ke VPS 2 GB
 
 Domain: **https://photobooth-jepara.duckdns.org**. IP VPS yang dituju: **139.190.100.249**.
@@ -285,6 +320,7 @@ npm run check
 npm test
 npm run audit:ui
 npm run audit:revisions
+npm run audit:attract
 ```
 
 Audit UI memerlukan modul `playwright` dan browser Chromium yang tersedia di
@@ -302,6 +338,12 @@ alur foto hingga hasil simulasi. Screenshot/JSON berada di `output/playwright/re
 Audit otomatis tidak mengukur kemiripan hasil AI nyata; penilaian visual tetap
 memerlukan foto nyata 1–4 pengunjung dan referensi wajah yang disepakati klien,
 termasuk pemeriksaan jumlah orang, pakaian, arsitektur, koleksi dan diorama.
+
+Audit layar tunggu menggunakan clock browser yang dipercepat, video MP4 asli,
+dan provider/kamera simulasi. Skenario meliputi batas lima menit, dua menit
+privasi, perlindungan generasi/QR, loop, sentuhan tanpa klik tembus, pemutaran
+gagal, tab tersembunyi, serta landscape/portrait/mobile. Hasil dan screenshot
+tersimpan di `output/playwright/attract/` dan tidak ikut Git.
 
 ## Pemeriksaan tokoh sebelum hasil diterbitkan
 

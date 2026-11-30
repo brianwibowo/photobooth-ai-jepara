@@ -4,6 +4,8 @@ import QRCode from 'qrcode'
 import { characters, logos, homeBackground, homeStories, getSceneForCharacter, getScenesForCharacter, BACKGROUND_STYLES, DEFAULT_BACKGROUND_STYLE } from './data'
 import './styles.css'
 import { IDLE_MS, readSnapshot, writeSnapshot, clearSnapshot, savePhoto, loadPhoto, removePhoto, cleanupPhotos } from './session-store.js'
+import { useAttractScreen } from './useAttractScreen.js'
+import { AttractScreen } from './AttractScreen.jsx'
 
 const STEPS = ['character', 'scene', 'camera', 'confirm']
 const STEP_LABELS = ['Tokoh', 'Tempat', 'Foto', 'Cek foto']
@@ -51,6 +53,7 @@ function App() {
   const requestStartedRef = useRef(0)
   const snapshotRef = useRef(null)
   const captureBusyRef = useRef(false)
+  const attract = useAttractScreen({ blocked: !hydrated || screen === 'generating' || screen === 'result', onEnter: newSession })
 
   const scene = useMemo(() => sceneId ? getSceneForCharacter(sceneId, characterId, backgroundStyle) : null, [sceneId, characterId, backgroundStyle])
   const character = useMemo(() => characters.find((item) => item.id === characterId) || null, [characterId])
@@ -139,12 +142,13 @@ function App() {
     clearTimeout(idleTimerRef.current)
     if (!hydrated || screen === 'home' || screen === 'result' || screen === 'generating') return undefined
     const schedule = () => { clearTimeout(idleTimerRef.current); idleTimerRef.current = window.setTimeout(newSession, Math.max(0, idleExpiresRef.current - Date.now())) }
-    const armIdleReset = () => {
+    const armIdleReset = (event) => {
+      if (!event.isTrusted) return
       idleExpiresRef.current = Date.now() + SESSION_IDLE_MS
       if (snapshotRef.current) writeSnapshot({ ...snapshotRef.current, idleExpiresAt: idleExpiresRef.current })
       schedule()
     }
-    const events = ['pointerdown', 'keydown', 'touchstart']
+    const events = ['pointerdown', 'keydown', 'touchstart', 'touchmove', 'wheel', 'input']
     events.forEach((event) => document.addEventListener(event, armIdleReset, { passive: true }))
     schedule()
     return () => { clearTimeout(idleTimerRef.current); events.forEach((event) => document.removeEventListener(event, armIdleReset)) }
@@ -340,7 +344,8 @@ function App() {
   if (!hydrated) return <main className="generating screen-content"><p role="status">Memulihkan sesi…</p></main>
 
   return <div className="app-shell">
-    {screen === 'home' && <Home onStart={begin} onGallery={openGallery} />}
+    <div className="kiosk-content" inert={attract.active || attract.waking} aria-hidden={attract.active || attract.waking ? true : undefined}>
+    {screen === 'home' && <Home onStart={begin} onGallery={openGallery} paused={attract.active || attract.waking} />}
     {screen === 'scene' && <ScenePicker scene={scene} character={character} backgroundStyle={backgroundStyle} onStyle={chooseBackgroundStyle} onSelect={chooseScene} onNext={() => { if (scene && character) go('camera') }} onBack={() => go('character')} />}
     {screen === 'character' && <CharacterPicker character={character} onSelect={(id) => { if (id !== characterId) { setRequestId(null); setSceneId(null) }; setCharacterId(id) }} onNext={() => { if (character) go('scene') }} onBack={newSession} />}
     {screen === 'camera' && <CameraScreen people={people} onPeople={(value) => { setRequestId(null); setPeople(value) }} videoRef={videoRef} cameraReady={cameraReady} onStart={startCamera} onStop={stopCamera} onCapture={capturePhoto} onBack={() => { stopCamera(); go('scene') }} error={error || generationNotice} />}
@@ -351,6 +356,8 @@ function App() {
     {STEPS.includes(screen) && <Progress current={stepIndex} />}
     {isGalleryOpen && <GalleryModal items={gallery} loading={galleryLoading} error={galleryError} onRetry={loadGallery} onClose={closeGallery} selectedPhoto={galleryDetail} onPhotoSelect={setGalleryDetail} />}
     {screen === 'result' && resultResetRemaining !== null && <ResultExpiryDialog remaining={resultResetRemaining} extending={resultExtending} error={resultSessionError} canExtend={Boolean(result?.session?.extendEndpoint)} onContinue={extendResultSession} onExit={newSession} />}
+    </div>
+    {(attract.active || attract.waking) && <AttractScreen waking={attract.waking} />}
   </div>
 }
 
@@ -358,7 +365,7 @@ function LogoStrip() {
   return <div className="logo-strip" aria-label="Museum R.A. Kartini dan mitra">{logos.map((logo) => <img key={logo.src} src={logo.src} alt={logo.alt} />)}</div>
 }
 
-function Home({ onStart, onGallery }) {
+function Home({ onStart, onGallery, paused = false }) {
   const storyViewportRef = useRef(null)
   const [publicPhotos, setPublicPhotos] = useState([])
   const frames = useMemo(() => {
@@ -412,12 +419,12 @@ function Home({ onStart, onGallery }) {
     const updateMotion = () => {
       window.cancelAnimationFrame(frame)
       last = performance.now()
-      if (!motion.matches) frame = window.requestAnimationFrame(tick)
+      if (!motion.matches && !paused) frame = window.requestAnimationFrame(tick)
     }
     updateMotion()
     motion.addEventListener('change', updateMotion)
     return () => { window.cancelAnimationFrame(frame); motion.removeEventListener('change', updateMotion) }
-  }, [frames.length])
+  }, [frames.length, paused])
   return <main className="home screen-content">
     <section className="hero-copy">
       <div className="home-title"><div className="home-eyebrow">PHOTOBOOTH AI</div><div className="home-title-top"><span>Hadir dalam</span><img className="home-brand" src="/assets/logo/logo-museum.webp" alt="Museum R.A. Kartini Rembang" /></div><em>Kisah Kartini</em><div className="home-title-rule" aria-hidden="true"><span>✦</span></div></div>

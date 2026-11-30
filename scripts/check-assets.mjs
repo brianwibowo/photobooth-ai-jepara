@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import sharp from 'sharp'
 import { fileURLToPath } from 'node:url'
 import { characters, scenes, characterScenes, logos, homeStories, getScenesForCharacter, backgroundCatalog, BACKGROUND_STYLES } from '../src/data.js'
+import { ATTRACT_VIDEO } from '../src/attract-video.js'
 
 const paths = new Set([
   ...characters.flatMap(({ image, reference, bodyReference }) => [image, reference, ...(bodyReference ? [bodyReference] : [])]),
@@ -13,6 +14,12 @@ const paths = new Set([
   ...backgroundCatalog.flatMap(({ variants }) => BACKGROUND_STYLES.map((style) => variants[style]?.image)),
 ])
 const issues = []
+try {
+  if (!/^\/assets\/videos\/[a-z0-9-]+\.mp4$/.test(ATTRACT_VIDEO.src) || ATTRACT_VIDEO.mimeType !== 'video/mp4') throw new Error('Invalid video path')
+  const video = await readFile(fileURLToPath(new URL(`../public${ATTRACT_VIDEO.src}`, import.meta.url)))
+  if (crypto.createHash('sha256').update(video).digest('hex') !== ATTRACT_VIDEO.sha256) issues.push('Hash video layar tunggu berubah.')
+  if (video.toString('ascii', 4, 8) !== 'ftyp') issues.push('Video layar tunggu bukan MP4 yang valid.')
+} catch { issues.push('Video layar tunggu belum tersedia atau tidak valid.') }
 for (const asset of paths) {
   if (!asset?.startsWith('/assets/')) {
     issues.push(`Path aset tidak valid: ${asset}`)
@@ -60,5 +67,5 @@ if (issues.length) {
   console.error(issues.join('\n'))
   process.exitCode = 1
 } else {
-  console.log(`Aset valid: ${characters.length} tokoh, ${characterScenes.length} aktivitas, ${backgroundCatalog.length} lokasi × ${BACKGROUND_STYLES.length} nuansa, ${logos.length} logo (${paths.size} file; hash dan rasio latar terverifikasi).`)
+  console.log(`Aset valid: ${characters.length} tokoh, ${characterScenes.length} aktivitas, ${backgroundCatalog.length} lokasi × ${BACKGROUND_STYLES.length} nuansa, ${logos.length} logo (${paths.size} gambar + 1 video; hash aset dan rasio latar terverifikasi).`)
 }

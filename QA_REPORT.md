@@ -1,5 +1,58 @@
 # QA report — Photobooth AI Museum R.A. Kartini
 
+## 30 November 2026 — five-minute museum video
+
+Added an independent attract-screen controller: five minutes of trusted human
+interaction inactivity starts the supplied museum film, muted, inline, looping,
+and without cropping. Pointer drift, the running home carousel, programmatic
+navigation, and session cleanup do not count as visitor activity.
+
+The existing two-minute private-session reset still clears the capture/selections
+and stops the camera. Generation/validation and the entire result/QR session
+(including grace) block the video; completion or failure starts a fresh five
+minutes. Hiding the page stops playback and returning starts a fresh interval.
+Wake consumes the full pointer/touch/key gesture and subsequent compatibility
+click, with an inert underlying page and a short trailing shield. The home
+carousel is paused while the video/shield is active.
+
+The source film was moved from the delivery filename in the root to
+`assets/sources/videos/photobooth-ai-museum-kartini-rembang.mp4`, with its SHA-256
+verified. Production is `public/assets/videos/museum-kartini-rembang-v1.mp4`: a
+lossless fast-start remux, 11,407,960 bytes, 60.242676 seconds, 1280×720, H.264
+30 fps and AAC stereo. Both elementary stream hashes match the source; complete
+video/audio decoding passed. `src/attract-video.js` records production/source
+hashes and dimensions. Docker already includes production public assets.
+
+A media error, blocked autoplay, or a twelve-second startup/stall timeout shows
+a usable static museum fallback. No repeated media reload or paid generation is
+triggered. The player defaults to muted; no YouTube embed/network dependency
+or OS/browser fullscreen request is introduced. OS sleep remains a kiosk-device
+setting. The browser checks use Chrome and simulated touch, not physical museum
+hardware or Safari; those device checks remain deployment acceptance work.
+
+Verification:
+
+- `npm run check`: production video hash plus 36 image assets valid; Vite build passed.
+- `npm test`: 73/73 tests passed, including eleven deterministic idle-controller cases.
+- `npm run audit:attract`: 15/15 browser scenarios passed with the actual MP4,
+  including advancing playback time and the end-to-start loop, exact five-minute
+  boundary, trusted wheel/key reset, no carousel/mouse-drift reset, two-minute
+  privacy/camera shutdown, a held ten-minute generation, active QR protection,
+  failed generation recovery, visibility rearming, portrait/mobile touch wake,
+  missing-file fallback, and blocked-autoplay fallback. Four further cases
+  verify mixed pointer/key holds, real two-finger CDP touch, repeated stall
+  events without frame progress, and continued buffered playback during network
+  stalls. The original wake target stays mounted until all gestures release.
+- Real Express video HEAD returns 200/video/mp4; byte ranges return 206 with
+  correct Content-Range. Invalid ranges return 416.
+- Five screenshots were visually inspected, including 1920×1080, 1080×1920,
+  390×844, and static fallback. They and `results.json` are ignored under
+  `output/playwright/attract/`.
+
+The audit used a temporary database and two synthetic generations, without
+paid API calls or real emails. Production activation requires the usual server
+pull/rebuild and a kiosk browser reload.
+
 ## 13 November 2026 — duplicate-character correction
 
 A client-supplied thumbnail shows one male visitor and two similar Kartini
