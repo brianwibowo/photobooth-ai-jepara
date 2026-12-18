@@ -13,6 +13,7 @@ import { characters, sceneCatalog, getCharacter, getSceneForCharacter, BACKGROUN
 import { createPhotoEmailService } from './photo-email.js'
 import { buildGenerationPrompt, generationReferenceLabels } from './generation-prompt.js'
 import { createCastValidator } from './cast-validation.js'
+import { resolveCastModel } from './cast-models.js'
 import { createGenerationJobs } from './generation-jobs.js'
 import { resultFilename } from './result-filename.js'
 import { MAX_VISITORS } from '../src/config.js'
@@ -476,8 +477,8 @@ export function createApp(options = {}) {
       emailAvailable: photoEmail.available,
       mode,
       castValidation: 'required',
-      openrouterCastModel: process.env.OPENROUTER_CAST_MODEL || 'google/gemini-2.5-flash',
-      geminiCastModel: process.env.GEMINI_CAST_MODEL || 'gemini-2.5-flash',
+      openrouterCastModel: resolveCastModel('openrouter', process.env.OPENROUTER_CAST_MODEL),
+      geminiCastModel: resolveCastModel('gemini', process.env.GEMINI_CAST_MODEL),
       openrouterModel: process.env.OPENROUTER_MODEL || process.env.AI_INFOGRAPHIC_MODEL || 'openai/gpt-image-2.5-flare',
       geminiModel: process.env.GEMINI_MODEL || DEFAULT_MODEL
     })
@@ -583,18 +584,23 @@ export function createApp(options = {}) {
     const guestList = safeJson(req.body.guests, [])
     const writtenFiles = []
     try {
-      let output; let references; let provider = 'gemini'
+      let output; let references; let provider = 'gemini'; let generationAttempted = false
       try {
         references = await prepareGenerationReferences({ photoBuffer: req.file.buffer, character, scene })
+        // Check the verifier before spending on an image. A retired model or
+        // unreachable provider must not discard another paid photograph.
+        await validateCast.preflight?.({ provider: process.env.OPENROUTER_API_KEY ? 'openrouter' : 'gemini' })
         if (process.env.OPENROUTER_API_KEY) {
           try {
             console.log('Generating image using OpenRouter models chain...')
+            generationAttempted = true
             output = await (options.generateWithOpenRouter || generateWithOpenRouter)({ photoBuffer: req.file.buffer, sceneId, characterId, backgroundStyle, people, guests: guestList, references })
             provider = 'openrouter'
           } catch (orErr) {
             console.warn('OpenRouter generation failed:', orErr?.code || orErr?.message)
             if (process.env.GEMINI_API_KEY) {
               console.log('Falling back to Google Gemini direct...')
+              await validateCast.preflight?.({ provider: 'gemini' })
               output = await (options.generateWithGemini || generateWithGemini)({ photoBuffer: req.file.buffer, sceneId, characterId, backgroundStyle, people, guests: guestList, references })
               provider = 'gemini'
             } else {
@@ -602,11 +608,16 @@ export function createApp(options = {}) {
             }
           }
         } else {
+          generationAttempted = true
           output = await (options.generateWithGemini || generateWithGemini)({ photoBuffer: req.file.buffer, sceneId, characterId, backgroundStyle, people, guests: guestList, references })
           provider = 'gemini'
         }
       } catch (error) {
         console.error('AI generation failed', error?.code || 'UNKNOWN', error?.message)
+        if (error?.code === 'OUTPUT_VALIDATION_UNAVAILABLE') {
+          console.warn('Cast validation preflight failed:', error.validationDetails || { reason: 'unknown' })
+          return reply(502, { error: `Layanan pemeriksa hasil belum siap. ${generationAttempted ? 'Proses foto belum dapat dilanjutkan.' : 'Proses AI belum dimulai.'} Silakan hubungi petugas.`, code: 'OUTPUT_VALIDATION_UNAVAILABLE', retryable: true })
+        }
         if (error?.code === 'OPENROUTER_PAYMENT_REQUIRED') {
           return reply(402, {
             error: 'Saldo OpenRouter kurang dari $1.00 (syarat minimum OpenRouter untuk fitur gambar). Silakan isi saldo di https://openrouter.ai/settings/credits.',
@@ -635,7 +646,7 @@ export function createApp(options = {}) {
           if (castValidation?.version !== 'closed-cast-v1') throw new Error('Missing validation receipt')
         } catch (error) {
           const rejected = error?.code === 'OUTPUT_CAST_REJECTED'
-          console.warn('Output cast validation failed:', rejected ? 'OUTPUT_CAST_REJECTED' : 'OUTPUT_VALIDATION_UNAVAILABLE')
+          console.warn('Output cast validation failed:', rejected ? 'OUTPUT_CAST_REJECTED' : 'OUTPUT_VALIDATION_UNAVAILABLE', error.validationDetails || { reason: 'unknown' })
           return reply(rejected ? 422 : 502, {
             error: rejected
               ? 'Hasil belum lolos pemeriksaan tokoh dan pengunjung: ada kemungkinan orang ganda, kurang, atau tidak sesuai. Foto tidak ditampilkan. Silakan coba lagi atau hubungi petugas.'

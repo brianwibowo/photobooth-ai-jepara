@@ -296,3 +296,39 @@ tempat privat. Volume sertifikat tetap dipertahankan saat update normal.
   bukan generation berhasil.
 - **Build exit 137 / kehabisan RAM:** hentikan proses berat saat build, tambahkan
   swap sesuai kebijakan VPS, atau build image di mesin lain untuk arsitektur VPS.
+
+## Gambar dibuat tetapi pemeriksaan hasil gagal
+
+Jika UI menampilkan “Pemeriksaan hasil foto belum berhasil”, generator sudah
+mengembalikan gambar tetapi tahap pemeriksa tidak berhasil. Salah satu penyebab
+yang terkonfirmasi pada 18 Desember 2026 adalah model `google/gemini-2.5-flash`
+yang tidak lagi dilayani sejak 1 Desember. Jangan mengulang generasi berbayar
+sebelum memperbaiki model/konektivitas pemeriksa.
+
+Versi perbaikan otomatis memigrasikan dua ID Gemini 2.5 Flash lama ke 3.5
+Flash-Lite, termasuk konfigurasi lama yang tersemat di `.env`. API key dan
+konfigurasi model lain tetap digunakan. Update tanpa menghapus volume/data:
+
+```bash
+cd ~/photobooth-ai-jepara
+git pull --ff-only
+docker compose up -d --build --no-deps --wait --wait-timeout 90 app
+docker compose exec -T app node server/verify-ai.js
+```
+
+Perintah terakhir hanya membaca metadata model dari jaringan VPS; tidak
+menghasilkan gambar, mengirim foto pengunjung, atau memakai token inferensi.
+Output yang diharapkan: `ok:true`, `provider:openrouter`,
+`model:google/gemini-3.5-flash-lite`. Cek juga `/api/health`, lalu reload browser.
+Setelah pemeriksaan metadata berhasil, lakukan satu sesi foto secara sengaja.
+
+Jika masih gagal, baca `docker compose logs --since 15m --tail 100 app`. Log
+pemeriksa menyertakan `provider`, `model`, `reason` dan `httpStatus` bila ada:
+`timeout`/`network_error` memerlukan pemeriksaan rute keluar/DNS VPS;
+`http_error` dengan 401/403 memerlukan pemeriksaan key/izin; 404 atau
+`model_unavailable` memerlukan pemeriksaan ID dan ketersediaan model. Metadata
+yang lolos tidak membuktikan saldo cukup atau semua inferensi berhasil.
+
+Status layanan hosting/ISP perlu diperiksa terpisah; homepage yang bisa dibuka
+tidak membuktikan VPS dapat menghubungi layanan AI. Jangan menampilkan `.env`
+atau menyalin API key ke log/percakapan saat melakukan pemeriksaan.

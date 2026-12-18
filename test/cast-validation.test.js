@@ -49,7 +49,7 @@ for (const provider of ['openrouter', 'gemini']) {
         const f = fixture(provider, passed(count))
         assert.deepEqual(await f.validate({ people }), {
           version: 'closed-cast-v1', provider,
-          model: provider === 'openrouter' ? 'google/gemini-2.5-flash' : 'gemini-2.5-flash',
+          model: provider === 'openrouter' ? 'google/gemini-3.5-flash-lite' : 'gemini-3.5-flash-lite',
           sourceVisitorCount: count, outputVisitorCount: count, historicalFigureCount: 1, totalPeople: count + 1,
         })
         assert.equal(f.calls.length, 1)
@@ -71,6 +71,7 @@ for (const provider of ['openrouter', 'gemini']) {
       assert.equal(request.headers['HTTP-Referer'], 'https://museum.example')
       assert.equal(body.provider.require_parameters, true)
       assert.equal(body.response_format.type, 'json_schema')
+      assert.equal(body.temperature, undefined, 'Current Gemini validators do not accept sampling parameters')
       assert.equal(body.response_format.json_schema.strict, true)
       schema = body.response_format.json_schema.schema
       const content = body.messages[0].content
@@ -78,9 +79,10 @@ for (const provider of ['openrouter', 'gemini']) {
       labels = content.filter((part) => part.type === 'text').slice(1).map((part) => part.text)
       images = content.filter((part) => part.type === 'image_url').map((part) => part.image_url.url)
     } else {
-      assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent')
+      assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent')
       assert.equal(request.headers['x-goog-api-key'], 'test-gemini-key')
       assert.equal(body.generationConfig.responseMimeType, 'application/json')
+      assert.equal(body.generationConfig.temperature, undefined)
       schema = body.generationConfig.responseJsonSchema
       const parts = body.contents[0].parts
       text = parts[0].text

@@ -12,6 +12,7 @@
     "check": "npm run check:assets && npm run build",
     "check:assets": "node scripts/check-assets.mjs",
     "email:verify": "node server/verify-email.js",
+    "ai:verify": "node server/verify-ai.js",
     "test": "node --test test/*.test.js",
     "audit:ui": "node scripts/audit-ui.mjs",
     "audit:revisions": "node scripts/audit-revisions.mjs",

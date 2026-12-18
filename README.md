@@ -359,3 +359,29 @@ Konfigurasi model dan batas waktunya ada di `.env.example`; Compose meneruskan
 `OPENROUTER_CAST_MODEL`, `GEMINI_CAST_MODEL`, dan `CAST_VALIDATION_TIMEOUT_MS`.
 Pemeriksaan AI bisa keliru dan tidak menjamin kemiripan sempurna. Foto lama
 tidak diperiksa ulang otomatis. Lihat [kontrak lengkap](docs/reference-backgrounds.md#closed-cast-check-november-13-2026).
+
+## Pemeriksa AI dan model yang dihentikan
+
+Sejak migrasi 18 Desember 2026, pemeriksa memakai
+`google/gemini-3.5-flash-lite` (OpenRouter) atau `gemini-3.5-flash-lite` (Gemini
+langsung). Konfigurasi lama yang tepat menunjuk Gemini 2.5 Flash otomatis
+diarahkan ke penggantinya, termasuk nilai lama di `.env` VPS. Model generasi
+gambar tetap mengikuti konfigurasi sebelumnya. `/api/health` menampilkan model
+pemeriksa yang benar-benar dipakai.
+
+Server memeriksa metadata model pemeriksa sebelum memulai generasi gambar,
+dengan batas 10 detik dan cache sukses 5 menit. Jika model tidak tersedia atau
+jaringannya gagal, permintaan berhenti sebelum gambar baru dibuat. Pemeriksaan
+ini tidak memverifikasi saldo atau menjamin inferensi berikutnya pasti berhasil.
+
+Jalankan pemeriksaan koneksi tanpa foto atau biaya generasi:
+
+```bash
+npm run ai:verify
+# Di VPS Docker, setelah pull/rebuild:
+docker compose exec -T app node server/verify-ai.js
+```
+
+Output sukses menyebut `ok:true`, provider dan model efektif. Kegagalan menyebut
+`reason`/`httpStatus` yang aman, tanpa membocorkan API key. Detail deployment dan
+diagnosis berada di [panduan VPS](deploy/README.md).

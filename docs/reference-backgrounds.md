@@ -224,8 +224,8 @@ extra living person. Existing busts, portraits, reliefs, and diorama figures in 
 background are museum exhibits and do not count as visitors or historical guests.
 
 The check uses the generation provider's key, with `OPENROUTER_CAST_MODEL`
-(default `google/gemini-2.5-flash`) or `GEMINI_CAST_MODEL` (default
-`gemini-2.5-flash`). It adds one text/vision API call per successful image response;
+(default `google/gemini-3.5-flash-lite`) or `GEMINI_CAST_MODEL` (default
+`gemini-3.5-flash-lite`). It adds one text/vision API call per successful image response;
 there is no automatic generation retry after a rejection. Timeout defaults to
 45 seconds (`CAST_VALIDATION_TIMEOUT_MS`). Validation is required for AI output:
 uncertain/incorrect cast returns `422 OUTPUT_CAST_REJECTED`; missing credentials,
@@ -241,5 +241,36 @@ results are not retroactively checked or deleted. A real visual acceptance run
 with curator-approved references is still needed after deployment.
 
 Provider contracts: [OpenRouter structured outputs](https://openrouter.ai/docs/guides/features/structured-outputs),
-[vision model](https://openrouter.ai/google/gemini-2.5-flash),
+[vision model](https://openrouter.ai/google/gemini-3.5-flash-lite),
 [Gemini structured outputs](https://ai.google.dev/gemini-api/docs/structured-output).
+
+## Retired verifier migration — December 18, 2026
+
+The deployed verifier was still `google/gemini-2.5-flash`. OpenRouter reports
+that no provider has served it since December 1, and Google lists
+`gemini-3.5-flash-lite` as its replacement. This is independent of the museum
+image-generation model, which remains unchanged.
+
+Defaults now use `google/gemini-3.5-flash-lite` / `gemini-3.5-flash-lite`.
+The two exact retired IDs also migrate when pinned in an existing VPS `.env`;
+other configured model IDs are preserved. Health reports the effective model.
+Sampling temperature is omitted from verifier requests because it is deprecated
+for the current Gemini models. Strict schema validation and the closed-cast
+quality gate still apply.
+
+Before spending on an image, the server performs a metadata-only readiness
+check of the selected verifier, with a ten-second deadline and five-minute
+success cache. A retired/missing model, unavailable route, or malformed metadata
+stops the request before image generation. Gemini fallback is checked before
+being used as well. This checks configuration and reachability, not available
+credit or guaranteed future inference success.
+
+Operator errors record only provider, effective model, a local reason category
+and HTTP status when available. Raw upstream messages, credentials and visitor
+photos are not logged. `npm run ai:verify` (or
+`docker compose exec -T app node server/verify-ai.js`) performs the same metadata
+check without inference, photo uploads, or API-token charges.
+
+Sources: [retired OpenRouter model](https://openrouter.ai/google/gemini-2.5-flash),
+[Google retirement and replacement](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models),
+[parameter migration](https://aistudio.google.com/docs/whats-new-gemini-3.6#api-changes-and-parameter-updates).

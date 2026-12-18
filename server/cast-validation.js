@@ -1,4 +1,6 @@
 import sharp from 'sharp'
+import { resolveCastModel } from './cast-models.js'
+import { createCastAvailabilityCheck } from './cast-availability.js'
 
 const VERSION = 'closed-cast-v1'
 const DEFAULT_TIMEOUT_MS = 45000
@@ -22,8 +24,8 @@ const properties = {
 }
 const schema = { type: 'object', properties, required: Object.keys(properties), additionalProperties: false }
 
-function unavailable() {
-  return Object.assign(new Error('Pemeriksaan pemeran foto belum tersedia. Silakan coba lagi.'), { code: 'OUTPUT_VALIDATION_UNAVAILABLE', retryable: true })
+function unavailable(validationDetails) {
+  return Object.assign(new Error('Pemeriksaan pemeran foto belum tersedia. Silakan coba lagi.'), { code: 'OUTPUT_VALIDATION_UNAVAILABLE', retryable: true, ...(validationDetails ? { validationDetails } : {}) })
 }
 function rejected() {
   return Object.assign(new Error('Pemeran hasil foto belum sesuai. Silakan coba lagi.'), { code: 'OUTPUT_CAST_REJECTED', retryable: true })
@@ -77,11 +79,11 @@ export function createCastValidator({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   openRouterApiKey = process.env.OPENROUTER_API_KEY,
   geminiApiKey = process.env.GEMINI_API_KEY,
-  openRouterModel = 'google/gemini-2.5-flash',
-  geminiModel = 'gemini-2.5-flash',
+  openRouterModel,
+  geminiModel,
   publicBaseUrl,
 } = {}) {
-  return async function validate({ references, outputBuffer, character, scene, people, provider } = {}) {
+  const validate = async function validate({ references, outputBuffer, character, scene, people, provider } = {}) {
     if (typeof fetchImpl !== 'function' || !Number.isInteger(timeoutMs) || timeoutMs <= 0
       || !Array.isArray(references) || references.length !== 3 || !references.every(validReference)
       || !Buffer.isBuffer(outputBuffer) || outputBuffer.length === 0
@@ -89,9 +91,12 @@ export function createCastValidator({
       || typeof scene?.id !== 'string' || scene.id.trim().length === 0
       || (people !== null && people !== undefined && (!Number.isInteger(people) || people < 1))) throw unavailable()
     const validationProvider = provider === undefined ? (usableKey(openRouterApiKey) ? 'openrouter' : 'gemini') : provider
-    const model = validationProvider === 'openrouter' ? openRouterModel : geminiModel
+    let model
+    try { model = resolveCastModel(validationProvider, validationProvider === 'openrouter' ? openRouterModel : geminiModel) }
+    catch { throw unavailable({ provider: validationProvider, reason: 'invalid_configuration' }) }
+    const context = { provider: validationProvider, model }
     if (!['openrouter', 'gemini'].includes(validationProvider) || typeof model !== 'string' || model.trim().length === 0
-      || !usableKey(validationProvider === 'openrouter' ? openRouterApiKey : geminiApiKey)) throw unavailable()
+      || !usableKey(validationProvider === 'openrouter' ? openRouterApiKey : geminiApiKey)) throw unavailable({ ...context, reason: 'missing_api_key' })
     let candidate
     try {
       candidate = { data: (await sharp(outputBuffer, { limitInputPixels: 40000000 }).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 }).toBuffer()).toString('base64'), mimeType: 'image/jpeg' }
@@ -106,7 +111,7 @@ export function createCastValidator({
     const images = [...references, candidate]
     const controller = new AbortController()
     let timeout
-    const deadline = new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(unavailable()) }, timeoutMs) })
+    const deadline = new Promise((_, reject) => { timeout = setTimeout(() => { controller.abort(); reject(unavailable({ ...context, reason: 'timeout' })) }, timeoutMs) })
     const request = async () => {
       let response
       if (validationProvider === 'openrouter') {
@@ -114,7 +119,7 @@ export function createCastValidator({
           method: 'POST', signal: controller.signal,
           headers: { 'content-type': 'application/json', Authorization: `Bearer ${openRouterApiKey}`, ...(publicBaseUrl ? { 'HTTP-Referer': publicBaseUrl } : {}), 'X-Title': 'Photobooth cast validation' },
           body: JSON.stringify({
-            model, stream: false, temperature: 0, max_tokens: 4096,
+            model, stream: false, max_tokens: 4096,
             provider: { require_parameters: true },
             response_format: { type: 'json_schema', json_schema: { name: 'closed_cast_assessment', strict: true, schema } },
             messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...images.flatMap((image, index) => [{ type: 'text', text: labels[index] }, { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data}` } }])] }],
@@ -126,11 +131,11 @@ export function createCastValidator({
           headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiApiKey },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }, ...images.flatMap((image, index) => [{ text: labels[index] }, { inlineData: { mimeType: image.mimeType, data: image.data } }])] }],
-            generationConfig: { temperature: 0, maxOutputTokens: 4096, responseMimeType: 'application/json', responseJsonSchema: schema },
+            generationConfig: { maxOutputTokens: 4096, responseMimeType: 'application/json', responseJsonSchema: schema },
           }),
         })
       }
-      if (!response?.ok) throw unavailable()
+      if (!response?.ok) throw unavailable({ ...context, reason: 'http_error', httpStatus: response?.status })
       let payload
       try { payload = await response.json() } catch { throw unavailable() }
       if (validationProvider === 'openrouter') {
@@ -150,9 +155,14 @@ export function createCastValidator({
       return parseAssessment(parts.map((part) => part.text).join(''))
     }
     let assessment
-    try { assessment = await Promise.race([request(), deadline]) } catch { throw unavailable() }
+    try { assessment = await Promise.race([request(), deadline]) } catch (error) {
+      if (error?.code === 'OUTPUT_VALIDATION_UNAVAILABLE') throw error.validationDetails ? error : unavailable({ ...context, reason: 'invalid_response' })
+      throw unavailable({ ...context, reason: controller.signal.aborted ? 'timeout' : 'network_error' })
+    }
     finally { clearTimeout(timeout) }
     checkAssessment(assessment, people)
     return { version: VERSION, provider: validationProvider, model, sourceVisitorCount: assessment.sourceVisitorCount, outputVisitorCount: assessment.outputVisitorCount, historicalFigureCount: assessment.historicalFigureCount, totalPeople: assessment.totalPeople }
   }
+  validate.preflight = createCastAvailabilityCheck({ fetchImpl, openRouterApiKey, geminiApiKey, openRouterModel, geminiModel })
+  return validate
 }

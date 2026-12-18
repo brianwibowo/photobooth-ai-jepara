@@ -1,5 +1,59 @@
 # QA report — Photobooth AI Museum R.A. Kartini
 
+## 18 December 2026 — retired cast verifier blocked AI results
+
+The production homepage and `/api/health` returned HTTP 200. Health still
+reported `google/gemini-2.5-flash` / `gemini-2.5-flash` as the verifier models.
+Safari and the user's screenshot showed the exact post-generation
+`OUTPUT_VALIDATION_UNAVAILABLE` message. In this code path, an image had already
+been returned and decoded before the required cast assessment failed.
+
+Primary provider evidence: OpenRouter states no provider has served Gemini 2.5
+Flash since December 1, 2026; Google's deprecation table names
+`gemini-3.5-flash-lite` as the replacement. The image generator
+`openai/gpt-image-2.5-flare` still has active endpoint metadata and was not
+changed. Biznet GIO's official outage page separately reports international
+traffic restrictions; no VPS outbound trace was available to assign that as
+the cause of this particular failure. SSH rejected the local public key.
+
+The verifier now defaults to Gemini 3.5 Flash-Lite on both transports. Exact
+retired IDs pinned in an old VPS environment migrate through a shared resolver;
+other custom IDs stay selected. Health reports the effective model. Deprecated
+temperature parameters were removed from both verifier payloads. The count,
+identity, exhibit and strict-JSON quality checks remain required.
+
+A metadata-only preflight now runs before paid image generation and before
+Gemini fallback. It has a ten-second deadline, success-only five-minute cache,
+shared concurrent probes and no retries. Missing/retired models or unreachable
+metadata stop before a new image is requested. Metadata does not prove enough
+credit or guarantee later inference success. Failure logs contain only local
+reason categories, provider/model and HTTP status, never raw responses/keys.
+`server/verify-ai.js` provides the same diagnostic inside the VPS container
+without visitor photos, inference, or a generation charge.
+
+Verification:
+
+- `npm test`: 94/94 tests passed, covering existing provider reference routing,
+  closed-cast rejection, retired pinned configuration migration, current-model
+  payloads without sampling parameters, metadata cache/expiry, malformed and
+  failed probes, timeout bounds, no credential leakage, and zero image calls
+  when preflight fails (including receipt replay).
+- `npm run check`: production image/video assets and Vite build passed.
+- `npm run ai:verify`: actual OpenRouter metadata check returned `ok:true`,
+  `provider:openrouter`, `model:google/gemini-3.5-flash-lite` from this machine.
+  This does not establish the VPS's outbound route.
+- No paid generation, vision inference, real email, or visitor upload was
+  performed during diagnosis and tests.
+
+Sources: [retired model](https://openrouter.ai/google/gemini-2.5-flash),
+[Google retirement](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models),
+[parameter migration](https://aistudio.google.com/docs/whats-new-gemini-3.6#api-changes-and-parameter-updates),
+[Biznet GIO incident](https://www.biznetgio.com/).
+
+Production recovery requires pull/rebuild, then
+`docker compose exec -T app node server/verify-ai.js` from the VPS, a browser
+reload, and one deliberate live photo acceptance test.
+
 ## 30 November 2026 — five-minute museum video
 
 Added an independent attract-screen controller: five minutes of trusted human
