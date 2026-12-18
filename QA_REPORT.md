@@ -657,3 +657,21 @@ docker compose logs --tail=100 app caddy
 `https://photobooth-jepara.duckdns.org:8443/`. Setelah itu lakukan satu sesi
 nyata dari kamera sampai QR dibuka dari ponsel, lalu uji lagi dengan kuota
 Gemini habis untuk memastikan pesan retry tetap ramah pengguna.
+
+## 18 December 2026 — live verifier proof and staged deployment tools
+
+Following the user's request to use a model proven to respond, one small real
+OpenRouter vision request was made with empty 96×96 synthetic frames. Gemini
+3.5 Flash-Lite returned HTTP 200 and a valid strict assessment. The application's
+quality gate correctly rejected the empty scene with OUTPUT_CAST_REJECTED.
+Reported token usage was 5,597 input / 128 output, cost $0.0019991. This proves
+the transport/schema path, not visitor likeness. No visitor photo was sent.
+
+Added a readonly generation-ledger CLI for a definitive active-job snapshot
+without createApp's startup recovery. Five tests verify zero/active exit codes,
+unchanged running receipts, no missing database creation, no schema creation,
+and a stable default path. A separate explicit `--live` smoke helper performs
+one paid end-to-end run using a public synthetic museum avatar and an isolated
+temporary database. It checks the closed-cast receipt, PNG QR download, and
+thumbnail without publishing to the production gallery. The helper rejects
+invocation without its paid-test opt-in flag.

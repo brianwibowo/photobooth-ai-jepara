@@ -332,3 +332,36 @@ yang lolos tidak membuktikan saldo cukup atau semua inferensi berhasil.
 Status layanan hosting/ISP perlu diperiksa terpisah; homepage yang bisa dibuka
 tidak membuktikan VPS dapat menghubungi layanan AI. Jangan menampilkan `.env`
 atau menyalin API key ke log/percakapan saat melakukan pemeriksaan.
+
+## Deploy bertahap dan uji AI langsung yang terisolasi
+
+Untuk membangun image lebih dulu tanpa menghentikan aplikasi lama:
+
+```bash
+git pull --ff-only
+docker compose build app
+docker compose run --rm --no-deps app node server/inspect-generation-jobs.js
+```
+
+Lanjutkan hanya jika pemeriksaan ledger menampilkan `running:0` (exit 0).
+Exit 2 berarti masih ada foto diproses; tunggu sampai selesai dan periksa lagi.
+Exit 1 berarti ledger belum dapat diperiksa. Perintah ini memakai image baru,
+namun membuka database bersama secara readonly tanpa inisialisasi aplikasi.
+
+```bash
+docker compose up -d --no-deps --wait --wait-timeout 90 app
+docker compose exec app node server/verify-ai.js
+```
+
+Uji end-to-end opsional di bawah **memakai satu generasi gambar berbayar dan
+satu pemeriksaan vision**. Flag `--live` wajib. Referensi pengunjungnya adalah
+aset avatar sintetis museum; database, hasil, QR dan thumbnail berada dalam
+direktori sementara/container terpisah dari galeri/data produksi.
+
+```bash
+docker compose run --rm --no-deps app node server/smoke-ai.js --live
+```
+
+Sukses menampilkan `ok:true`, model pemeriksa efektif, hitungan dua figur,
+`qrDownloadOk:true` dan `thumbnailOk:true`. Jangan menjalankan uji berbayar
+berulang tanpa memeriksa penyebab kegagalannya.
