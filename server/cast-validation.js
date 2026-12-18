@@ -1,6 +1,7 @@
 import sharp from 'sharp'
-import { resolveCastModel } from './cast-models.js'
+import { resolveCastModel, resolveBackupCastModel } from './cast-models.js'
 import { createCastAvailabilityCheck } from './cast-availability.js'
+import { createCastFailover } from './cast-failover.js'
 
 const VERSION = 'closed-cast-v1'
 const DEFAULT_TIMEOUT_MS = 45000
@@ -73,7 +74,7 @@ function validatorPrompt({ character, scene, people }) {
 }
 
 // This is a best-effort visual gate, not proof of biometric or pixel identity.
-// A rejected or unavailable assessment never triggers a retry or regeneration.
+// Each invocation evaluates one model. The caller handles service outages.
 export function createCastValidator({
   fetchImpl = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -141,7 +142,15 @@ export function createCastValidator({
       if (validationProvider === 'openrouter') {
         const choices = payload?.choices
         const choice = Array.isArray(choices) && choices.length === 1 ? choices[0] : null
-        if (!choice || choice.finish_reason !== 'stop' || choice.message?.refusal) throw unavailable()
+        if (choice?.message?.refusal || choice?.finish_reason === 'content_filter') throw unavailable()
+        // OpenRouter can report upstream failure inside a 200 response once
+        // inference has started. Only a numeric transport status can retry.
+        const upstreamError = payload?.error ?? choice?.error
+        if (upstreamError) {
+          if (!Number.isInteger(upstreamError.code)) throw unavailable()
+          throw unavailable({ ...context, reason: 'http_error', httpStatus: upstreamError.code })
+        }
+        if (!choice || choice.finish_reason !== 'stop') throw unavailable()
         const content = choice.message?.content
         if (typeof content === 'string') return parseAssessment(content)
         if (!Array.isArray(content) || content.length === 0 || !content.every((part) => part?.type === 'text' && typeof part.text === 'string')) throw unavailable()
@@ -165,4 +174,28 @@ export function createCastValidator({
   }
   validate.preflight = createCastAvailabilityCheck({ fetchImpl, openRouterApiKey, geminiApiKey, openRouterModel, geminiModel })
   return validate
+}
+
+export function createConfiguredCastValidator({ fetchImpl, publicBaseUrl, env = process.env } = {}) {
+  const options = {
+    fetchImpl, publicBaseUrl,
+    openRouterApiKey: env.OPENROUTER_API_KEY,
+    geminiApiKey: env.GEMINI_API_KEY,
+    openRouterModel: env.OPENROUTER_CAST_MODEL,
+    geminiModel: env.GEMINI_CAST_MODEL,
+    timeoutMs: Number(env.CAST_VALIDATION_TIMEOUT_MS || DEFAULT_TIMEOUT_MS),
+  }
+  const primary = createCastValidator(options)
+  const routes = { openrouter: [primary], gemini: [primary] }
+  if (usableKey(options.openRouterApiKey)) {
+    const backupModel = resolveBackupCastModel(env.OPENROUTER_CAST_BACKUP_MODEL)
+    const backup = createCastValidator({ ...options, openRouterModel: backupModel })
+    // Image generation can fall back to Gemini direct. The standby verifier
+    // always uses its tested OpenRouter endpoint, independent of the generator.
+    const viaOpenRouter = (evidence) => backup({ ...evidence, provider: 'openrouter' })
+    viaOpenRouter.preflight = () => backup.preflight({ provider: 'openrouter' })
+    if (backupModel !== resolveCastModel('openrouter', options.openRouterModel)) routes.openrouter.push(viaOpenRouter)
+    routes.gemini.push(viaOpenRouter)
+  }
+  return createCastFailover(routes)
 }

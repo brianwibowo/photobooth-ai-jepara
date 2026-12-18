@@ -314,13 +314,25 @@ cd ~/photobooth-ai-jepara
 git pull --ff-only
 docker compose up -d --build --no-deps --wait --wait-timeout 90 app
 docker compose exec -T app node server/verify-ai.js
+docker compose exec -T app node server/verify-ai.js --backup
 ```
 
-Perintah terakhir hanya membaca metadata model dari jaringan VPS; tidak
-menghasilkan gambar, mengirim foto pengunjung, atau memakai token inferensi.
-Output yang diharapkan: `ok:true`, `provider:openrouter`,
-`model:google/gemini-3.5-flash-lite`. Cek juga `/api/health`, lalu reload browser.
-Setelah pemeriksaan metadata berhasil, lakukan satu sesi foto secara sengaja.
+Dua perintah terakhir memeriksa metadata utama dan cadangan dari jaringan VPS
+tanpa mengirim foto atau memakai token inferensi. Di checkout lokal, perintahnya
+adalah `npm run ai:verify` dan `npm run ai:verify -- --backup`. Dengan konfigurasi
+bawaan OpenRouter, cari `ok:true` untuk `google/gemini-3.5-flash-lite` dan
+`openai/gpt-4.1-mini`. Cadangan memakai `OPENROUTER_API_KEY` yang sama.
+Jalur Gemini langsung dapat memakai cadangan bila key OpenRouter terpasang.
+Lihat konfigurasi di `/api/health` dan periksa `castValidation.provider` serta
+`castValidation.model` di manifest hasil untuk mengetahui pemeriksa yang
+meloloskan foto tertentu.
+
+Model yang dihentikan, timeout, gangguan jaringan, pembatasan permintaan,
+atau error layanan 5xx memicu perpindahan ke cadangan. Jika gangguan terjadi
+saat memeriksa foto, cadangan menerima gambar yang sudah dibuat. Penolakan,
+jumlah orang yang keliru, penilaian tidak pasti, dan respons pemeriksa yang
+tidak valid menghentikan publikasi. Error key, izin, atau saldo perlu ditangani
+di akun provider.
 
 Jika masih gagal, baca `docker compose logs --since 15m --tail 100 app`. Log
 pemeriksa menyertakan `provider`, `model`, `reason` dan `httpStatus` bila ada:
@@ -350,18 +362,22 @@ namun membuka database bersama secara readonly tanpa inisialisasi aplikasi.
 
 ```bash
 docker compose up -d --no-deps --wait --wait-timeout 90 app
-docker compose exec app node server/verify-ai.js
+docker compose exec -T app node server/verify-ai.js
+docker compose exec -T app node server/verify-ai.js --backup
 ```
 
-Uji end-to-end opsional di bawah **memakai satu generasi gambar berbayar dan
-satu pemeriksaan vision**. Flag `--live` wajib. Referensi pengunjungnya adalah
-aset avatar sintetis museum; database, hasil, QR dan thumbnail berada dalam
-direktori sementara/container terpisah dari galeri/data produksi.
+Untuk menguji perpindahan ke cadangan, perintah berikut mensimulasikan HTTP
+503 pada panggilan pemeriksa utama OpenRouter. Uji ini **memakai satu generasi
+gambar berbayar dan satu pemeriksaan vision oleh cadangan**. Referensi
+pengunjungnya adalah avatar sintetis museum. Database, hasil, QR dan thumbnail
+uji berada dalam direktori sementara yang terpisah dari galeri produksi.
 
 ```bash
-docker compose run --rm --no-deps app node server/smoke-ai.js --live
+docker compose run --rm --no-deps app node server/smoke-ai.js --backup --live
 ```
 
-Sukses menampilkan `ok:true`, model pemeriksa efektif, hitungan dua figur,
-`qrDownloadOk:true` dan `thumbnailOk:true`. Jangan menjalankan uji berbayar
-berulang tanpa memeriksa penyebab kegagalannya.
+Di checkout lokal, jalankan `node server/smoke-ai.js --backup --live`.
+Jika berhasil, keluaran menampilkan `ok:true`, `castModel` berisi model cadangan,
+`totalPeople:2`, `qrDownloadOk:true`, dan `thumbnailOk:true`. Untuk menguji
+jalur normal tanpa menyimulasikan gangguan, jalankan perintah uji yang sama
+dengan flag `--live` saja.

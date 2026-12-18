@@ -351,12 +351,11 @@ Semua tujuh tokoh mengirim tepat tiga gambar ke AI: foto pengunjung, satu
 referensi utama tokoh, dan latar pilihan. Foto tubuh lima tokoh revisi tetap
 tersedia pada UI/arsip, tetapi tidak ikut dikirim sebagai figur kedua.
 
-Satu panggilan vision tambahan dengan key provider yang sama memeriksa jumlah
-pengunjung, satu tokoh pilihan, duplikasi, orang hilang, dan orang tambahan.
-Hasil yang ditolak/tidak pasti atau gagal diperiksa tidak disimpan dan tidak
-mendapat QR maupun masuk galeri. Tidak ada regenerasi otomatis setelah penolakan atau kegagalan validasi.
-Konfigurasi model dan batas waktunya ada di `.env.example`; Compose meneruskan
-`OPENROUTER_CAST_MODEL`, `GEMINI_CAST_MODEL`, dan `CAST_VALIDATION_TIMEOUT_MS`.
+Model pemeriksa membandingkan foto pengunjung, referensi tokoh, dan hasil AI.
+Foto hanya disimpan dan mendapat QR jika jumlah pengunjung sesuai, tokoh pilihan
+muncul tepat sekali, dan tidak ada orang tambahan. Penolakan, penilaian tidak
+pasti, atau respons yang tidak valid menghentikan proses. Pengaturan model
+utama, cadangan, dan batas waktu tersedia di `.env.example`.
 Pemeriksaan AI bisa keliru dan tidak menjamin kemiripan sempurna. Foto lama
 tidak diperiksa ulang otomatis. Lihat [kontrak lengkap](docs/reference-backgrounds.md#closed-cast-check-november-13-2026).
 
@@ -366,22 +365,32 @@ Sejak migrasi 18 Desember 2026, pemeriksa memakai
 `google/gemini-3.5-flash-lite` (OpenRouter) atau `gemini-3.5-flash-lite` (Gemini
 langsung). Konfigurasi lama yang tepat menunjuk Gemini 2.5 Flash otomatis
 diarahkan ke penggantinya, termasuk nilai lama di `.env` VPS. Model generasi
-gambar tetap mengikuti konfigurasi sebelumnya. `/api/health` menampilkan model
-pemeriksa yang benar-benar dipakai.
+gambar tetap mengikuti konfigurasi sebelumnya.
 
-Server memeriksa metadata model pemeriksa sebelum memulai generasi gambar,
-dengan batas 10 detik dan cache sukses 5 menit. Jika model tidak tersedia atau
-jaringannya gagal, permintaan berhenti sebelum gambar baru dibuat. Pemeriksaan
-ini tidak memverifikasi saldo atau menjamin inferensi berikutnya pasti berhasil.
+Jika pemeriksa utama dihentikan, kehabisan waktu, terkena batas permintaan,
+atau mengalami gangguan jaringan atau layanan, server mencoba pemeriksa cadangan.
+Cadangan bawaan `openai/gpt-4.1-mini` memakai `OPENROUTER_API_KEY` yang sudah
+terpasang. Jalur Gemini langsung juga bisa memakai cadangan ini jika key
+OpenRouter tersedia. Untuk mengganti model cadangan, atur
+`OPENROUTER_CAST_BACKUP_MODEL`.
 
-Jalankan pemeriksaan koneksi tanpa foto atau biaya generasi:
+Server memeriksa metadata sebelum membuat gambar. Jika kedua pemeriksa gagal
+di tahap tersebut, proses berhenti sebelum generasi. Jika pemeriksa utama
+terputus setelah gambar dibuat, cadangan memeriksa gambar yang sama. Untuk
+setiap foto yang lolos, manifest hasil mencatat pemeriksa yang menyetujuinya
+di `castValidation.provider` dan `castValidation.model`. Daftar model pada
+`/api/health` menunjukkan konfigurasi server.
+
+Jalankan kedua perintah ini untuk memeriksa metadata utama dan cadangan
+tanpa mengirim foto atau memakai token inferensi.
 
 ```bash
 npm run ai:verify
-# Di VPS Docker, setelah pull/rebuild:
-docker compose exec -T app node server/verify-ai.js
+npm run ai:verify -- --backup
 ```
 
-Output sukses menyebut `ok:true`, provider dan model efektif. Kegagalan menyebut
-`reason`/`httpStatus` yang aman, tanpa membocorkan API key. Detail deployment dan
-diagnosis berada di [panduan VPS](deploy/README.md).
+Untuk menguji alur sebenarnya dengan satu generasi berbayar dan foto sintetis,
+jalankan `node server/smoke-ai.js --backup --live`. Uji ini mensimulasikan
+gangguan pemeriksa utama, lalu memeriksa hasil lewat cadangan dan menguji unduhan
+QR di penyimpanan sementara. Langkah Docker dan diagnosis ada di
+[panduan VPS](deploy/README.md).

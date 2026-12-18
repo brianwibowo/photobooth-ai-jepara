@@ -148,6 +148,20 @@ for (const provider of ['openrouter', 'gemini']) {
   })
 }
 
+test('OpenRouter can report an outage inside HTTP 200, while a filtered or refused response remains terminal', async () => {
+  const outage = { code: 503 }
+  for (const [payload, reason] of [
+    [{ error: outage }, 'http_error'],
+    [{ choices: [{ finish_reason: 'error', error: outage }] }, 'http_error'],
+    [{ choices: [{ finish_reason: 'content_filter', error: outage }] }, 'invalid_response'],
+    [{ choices: [{ finish_reason: 'error', error: outage, message: { refusal: 'blocked' } }] }, 'invalid_response'],
+  ]) {
+    const f = fixture('openrouter', passed(), { fetchImpl: async () => Response.json(payload) })
+    await assert.rejects(f.validate(), error => error.validationDetails.reason === reason
+      && error.validationDetails.httpStatus === (reason === 'http_error' ? 503 : undefined))
+  }
+})
+
 test('provider errors, refusal, partial output, invalid JSON and transport failures are sanitized without retries', async () => {
   const secret = 'private-test-credential-never-return-this'
   const failures = [

@@ -12,6 +12,9 @@ import { characters, getSceneForCharacter } from '../src/data.js'
 // These fixtures verify the publication gate and API contracts. The injected
 // vision decision is simulated; they do not assess real face/count accuracy.
 const root = fileURLToPath(new URL('../', import.meta.url))
+const primaryModel = 'google/gemini-3.5-flash-lite'
+const backupModel = 'openai/gpt-4.1-mini'
+const geminiModel = 'gemini-3.5-flash-lite'
 const validationReceipt = {
   version: 'closed-cast-v1',
   provider: 'openrouter',
@@ -37,8 +40,11 @@ const passingAssessment = {
   uncertain: false,
 }
 
-async function fixture(t, { validate, output: suppliedOutput, beforeCleanup, useRealValidator = false, assessment = passingAssessment, preflightResponse } = {}) {
-  const envKeys = ['OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'ALLOW_LOCAL_FALLBACK', 'NODE_ENV', 'OPENROUTER_CAST_MODEL', 'GEMINI_CAST_MODEL', 'CAST_VALIDATION_TIMEOUT_MS']
+async function fixture(t, {
+  validate, output: suppliedOutput, beforeCleanup, useRealValidator = false, assessment = passingAssessment,
+  preflightResponse, visionResponse, configuredBackup, generationError,
+} = {}) {
+  const envKeys = ['OPENROUTER_API_KEY', 'GEMINI_API_KEY', 'ALLOW_LOCAL_FALLBACK', 'NODE_ENV', 'OPENROUTER_CAST_MODEL', 'OPENROUTER_CAST_BACKUP_MODEL', 'GEMINI_CAST_MODEL', 'CAST_VALIDATION_TIMEOUT_MS']
   const previous = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]))
   // Both alternatives are deliberately available: a failed cast decision must
   // not trigger Gemini or the development-only local fallback.
@@ -47,6 +53,8 @@ async function fixture(t, { validate, output: suppliedOutput, beforeCleanup, use
   process.env.ALLOW_LOCAL_FALLBACK = 'true'
   process.env.NODE_ENV = 'test'
   process.env.OPENROUTER_CAST_MODEL = 'google/gemini-2.5-flash'
+  if (configuredBackup === undefined) delete process.env.OPENROUTER_CAST_BACKUP_MODEL
+  else process.env.OPENROUTER_CAST_BACKUP_MODEL = configuredBackup
   process.env.GEMINI_CAST_MODEL = 'gemini-2.5-flash'
   process.env.CAST_VALIDATION_TIMEOUT_MS = '5000'
   let dir, instance, server
@@ -72,21 +80,30 @@ async function fixture(t, { validate, output: suppliedOutput, beforeCleanup, use
     publicBaseUrl: 'https://museum.example.test',
     minIntervalMs: -1,
     rateLimit: 100,
-    generateWithOpenRouter: async (args) => { generationCalls.push(args); return output },
+    generateWithOpenRouter: async (args) => {
+      generationCalls.push(args)
+      if (generationError) throw generationError
+      return output
+    },
     generateWithGemini: async (args) => { fallbackCalls.push(args); return output },
     ...(useRealValidator ? {} : { validateCast: async (args) => {
       validationCalls.push(args)
       return validate ? validate(args) : validationReceipt
     } }),
     fetchImpl: async (url, options) => {
-      if (useRealValidator && url.endsWith('/gemini-3.5-flash-lite/endpoints')) {
-        preflightCalls.push({url, options})
-        if (preflightResponse) return preflightResponse()
-        return Response.json({data: {id: 'google/gemini-3.5-flash-lite', endpoints: [{status: 0}]}})
+      const model = [primaryModel, backupModel].find((id) => url === `https://openrouter.ai/api/v1/models/${id}/endpoints`)
+      if (useRealValidator && model) {
+        preflightCalls.push({ url, model, options })
+        return preflightResponse?.(model) ?? Response.json({ data: { id: model, endpoints: [{ status: 0 }] } })
+      }
+      if (useRealValidator && url === `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}`) {
+        preflightCalls.push({ url, model: geminiModel, options })
+        return preflightResponse?.(geminiModel) ?? Response.json({ name: `models/${geminiModel}`, supportedGenerationMethods: ['generateContent'] })
       }
       if (useRealValidator && url === 'https://openrouter.ai/api/v1/chat/completions') {
-        visionCalls.push({ url, options })
-        return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(assessment) } }] })
+        const { model } = JSON.parse(options.body)
+        visionCalls.push({ url, options, model })
+        return visionResponse?.(model) ?? Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(assessment) } }] })
       }
       externalCalls.push(url)
       throw new Error('Unexpected external request in cast publication fixture')
@@ -269,7 +286,7 @@ function assertDefaultVisionRequest(f) {
   const request = f.visionCalls[0]
   assert.equal(request.url, 'https://openrouter.ai/api/v1/chat/completions', 'Cast assessment uses vision chat, never an image-generation endpoint')
   const body = JSON.parse(request.options.body)
-  assert.equal(body.model, 'google/gemini-3.5-flash-lite')
+  assert.equal(body.model, primaryModel)
   assert.equal(body.modalities, undefined)
   assert.equal(body.response_format.type, 'json_schema')
   assert.equal(body.response_format.json_schema.strict, true)
@@ -304,14 +321,51 @@ test('the default vision validator publishes only after a passing assessment and
   const result = await response.json()
   assertDefaultVisionRequest(f)
   const manifest = JSON.parse(f.db.prepare('SELECT manifest_json FROM results WHERE id = ?').get(result.id).manifest_json)
-  assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: 'google/gemini-3.5-flash-lite' })
+  assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: primaryModel })
   assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl }] })
   assert.equal((await fetch(f.base + result.imageUrl)).status, 200)
   assert.equal(f.generationCalls.length, 1)
   assert.equal(f.fallbackCalls.length, 0)
 })
 
-test('an unavailable verifier stops before image generation and replays failure without any paid retry', async (t) => {
+for (const failure of ['metadata 404', 'inference 503']) {
+  test(`primary verifier ${failure} publishes one image after approval by the backup`, async (t) => {
+    const f = await fixture(t, {
+      useRealValidator: true,
+      preflightResponse: (model) => {
+        if (model === primaryModel && failure === 'metadata 404') return new Response(null, { status: 404 })
+      },
+      visionResponse: (model) => {
+        if (model === primaryModel && failure === 'inference 503') return new Response(null, { status: 503 })
+      },
+    })
+    const requestId = crypto.randomUUID()
+    const response = await f.post({ requestId })
+    assert.equal(response.status, 200)
+    const result = await response.json()
+    const manifest = JSON.parse(f.db.prepare('SELECT manifest_json FROM results WHERE id = ?').get(result.id).manifest_json)
+    assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: backupModel })
+    assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl }] })
+    assert.equal((await fetch(f.base + result.imageUrl)).status, 200)
+    const replay = await f.post({ requestId })
+    assert.equal(replay.status, 200)
+    assert.deepEqual(await replay.json(), result)
+    assert.equal(f.generationCalls.length, 1)
+    assert.equal(f.fallbackCalls.length, 0)
+    assert.deepEqual(f.externalCalls, [])
+    assert.deepEqual(f.preflightCalls.map((call) => call.model), [primaryModel, backupModel])
+    const visionModels = f.visionCalls.map((call) => call.model)
+    if (failure === 'inference 503') {
+      assert.deepEqual(visionModels, [primaryModel, backupModel])
+      const [primary, backup] = f.visionCalls.map((call) => JSON.parse(call.options.body))
+      assert.deepEqual(primary.messages, backup.messages, 'The backup receives the same source, references, instructions and generated image')
+    } else {
+      assert.deepEqual(visionModels, [backupModel])
+    }
+  })
+}
+
+test('unavailable primary and backup stop before image generation and replay failure without a paid retry', async (t) => {
   const f = await fixture(t, { useRealValidator: true, preflightResponse: () => Response.json({ error: { message: 'private-provider-response' } }, { status: 404 }) })
   const id = crypto.randomUUID()
   const response = await f.post({ requestId: id })
@@ -324,20 +378,65 @@ test('an unavailable verifier stops before image generation and replays failure 
   assert.equal(f.generationCalls.length, 0)
   assert.equal(f.fallbackCalls.length, 0)
   assert.equal(f.visionCalls.length, 0)
-  assert.equal(f.preflightCalls.length, 1)
+  assert.deepEqual(f.preflightCalls.map((call) => call.model), [primaryModel, backupModel])
   await assertUnpublished(f)
   const replay = await f.post({ requestId: id })
   assert.equal(replay.status, 502)
   assert.deepEqual(await replay.json(), payload)
   assert.equal(f.generationCalls.length, 0)
-  assert.equal(f.preflightCalls.length, 1, 'Failed receipt replay does not call the provider again')
+  assert.equal(f.preflightCalls.length, 2, 'Failed receipt replay does not call the provider again')
+})
+
+test('primary and backup inference outages withhold the candidate without regeneration', async (t) => {
+  const f = await fixture(t, { useRealValidator: true, visionResponse: () => new Response(null, { status: 503 }) })
+  const response = await f.post({ requestId: crypto.randomUUID() })
+  assert.equal(response.status, 502)
+  const failure = await response.json()
+  assert.equal(failure.code, 'OUTPUT_VALIDATION_UNAVAILABLE')
+  assertNoResultLinks(failure)
+  assert.equal(f.generationCalls.length, 1)
+  assert.deepEqual(f.visionCalls.map((call) => call.model), [primaryModel, backupModel])
+  await assertUnpublished(f)
+})
+
+test('a backup configured as the resolved primary is never tried a second time', async (t) => {
+  const f = await fixture(t, { useRealValidator: true, configuredBackup: primaryModel, visionResponse: () => new Response(null, { status: 503 }) })
+  const response = await f.post({ requestId: crypto.randomUUID() })
+  assert.equal(response.status, 502)
+  assert.equal((await response.json()).code, 'OUTPUT_VALIDATION_UNAVAILABLE')
+  assert.equal(f.generationCalls.length, 1)
+  assert.deepEqual(f.preflightCalls.map((call) => call.model), [primaryModel])
+  assert.deepEqual(f.visionCalls.map((call) => call.model), [primaryModel])
+  await assertUnpublished(f)
+})
+
+test('a direct Gemini image can be published with a receipt from the OpenRouter backup verifier', async (t) => {
+  const f = await fixture(t, {
+    useRealValidator: true,
+    generationError: new Error('OpenRouter image route unavailable'),
+    preflightResponse: (model) => {
+      if (model === geminiModel) return new Response(null, { status: 404 })
+    },
+  })
+  const response = await f.post({ requestId: crypto.randomUUID() })
+  assert.equal(response.status, 200)
+  const result = await response.json()
+  assert.equal(result.provider, 'gemini')
+  assert.equal(f.generationCalls.length, 1)
+  assert.equal(f.fallbackCalls.length, 1)
+  assert.deepEqual(f.preflightCalls.map((call) => call.model), [primaryModel, geminiModel, backupModel])
+  assert.deepEqual(f.visionCalls.map((call) => call.model), [backupModel])
+  const manifest = JSON.parse(f.db.prepare('SELECT manifest_json FROM results WHERE id = ?').get(result.id).manifest_json)
+  assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: backupModel })
+  assert.deepEqual(f.externalCalls, [])
 })
 
 test('health and generation migrate pinned retired models and cache successful metadata checks', async (t) => {
   const f = await fixture(t, { useRealValidator: true })
   const health = await (await fetch(f.base + '/api/health')).json()
-  assert.equal(health.openrouterCastModel, 'google/gemini-3.5-flash-lite')
-  assert.equal(health.geminiCastModel, 'gemini-3.5-flash-lite')
+  assert.equal(health.openrouterCastModel, primaryModel)
+  assert.equal(health.openrouterCastBackupModel, backupModel)
+  assert.equal(health.geminiCastModel, geminiModel)
   assert.equal(health.castValidation, 'required')
   assert.equal((await f.post()).status, 200)
   assert.equal((await f.post()).status, 200)

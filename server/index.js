@@ -12,8 +12,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { characters, sceneCatalog, getCharacter, getSceneForCharacter, BACKGROUND_STYLES, DEFAULT_BACKGROUND_STYLE } from '../src/data.js'
 import { createPhotoEmailService } from './photo-email.js'
 import { buildGenerationPrompt, generationReferenceLabels } from './generation-prompt.js'
-import { createCastValidator } from './cast-validation.js'
-import { resolveCastModel } from './cast-models.js'
+import { createConfiguredCastValidator } from './cast-validation.js'
+import { resolveBackupCastModel, resolveCastModel } from './cast-models.js'
 import { createGenerationJobs } from './generation-jobs.js'
 import { resultFilename } from './result-filename.js'
 import { MAX_VISITORS } from '../src/config.js'
@@ -183,14 +183,7 @@ export function createApp(options = {}) {
   const photoEmail = createPhotoEmailService({ db, generatedDir, clock: () => now().getTime(), ...options.emailOptions })
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const publicBaseUrl = (options.publicBaseUrl || process.env.PUBLIC_BASE_URL || `http://localhost:${process.env.PORT || 8787}`).replace(/\/$/, '')
-  const validateCast = options.validateCast || createCastValidator({
-    fetchImpl, publicBaseUrl,
-    openRouterApiKey: process.env.OPENROUTER_API_KEY,
-    geminiApiKey: process.env.GEMINI_API_KEY,
-    openRouterModel: process.env.OPENROUTER_CAST_MODEL,
-    geminiModel: process.env.GEMINI_CAST_MODEL,
-    timeoutMs: Number(process.env.CAST_VALIDATION_TIMEOUT_MS || 45000),
-  })
+  const validateCast = options.validateCast || createConfiguredCastValidator({ fetchImpl, publicBaseUrl })
   const maxUploadMb = Number(options.maxUploadMb || process.env.MAX_UPLOAD_MB || DEFAULT_MAX_UPLOAD_MB)
   const maxPixels = Number(options.maxPixels || process.env.MAX_UPLOAD_PIXELS || DEFAULT_MAX_PIXELS)
   const timeoutMs = Number(options.timeoutMs || process.env.GEMINI_TIMEOUT_MS || 150000)
@@ -478,6 +471,7 @@ export function createApp(options = {}) {
       mode,
       castValidation: 'required',
       openrouterCastModel: resolveCastModel('openrouter', process.env.OPENROUTER_CAST_MODEL),
+      openrouterCastBackupModel: hasOpenRouter ? resolveBackupCastModel(process.env.OPENROUTER_CAST_BACKUP_MODEL) : null,
       geminiCastModel: resolveCastModel('gemini', process.env.GEMINI_CAST_MODEL),
       openrouterModel: process.env.OPENROUTER_MODEL || process.env.AI_INFOGRAPHIC_MODEL || 'openai/gpt-image-2.5-flare',
       geminiModel: process.env.GEMINI_MODEL || DEFAULT_MODEL
@@ -585,11 +579,12 @@ export function createApp(options = {}) {
     const writtenFiles = []
     try {
       let output; let references; let provider = 'gemini'; let generationAttempted = false
+      let castPlan
       try {
         references = await prepareGenerationReferences({ photoBuffer: req.file.buffer, character, scene })
         // Check the verifier before spending on an image. A retired model or
         // unreachable provider must not discard another paid photograph.
-        await validateCast.preflight?.({ provider: process.env.OPENROUTER_API_KEY ? 'openrouter' : 'gemini' })
+        castPlan = await validateCast.preflight?.({ provider: process.env.OPENROUTER_API_KEY ? 'openrouter' : 'gemini' })
         if (process.env.OPENROUTER_API_KEY) {
           try {
             console.log('Generating image using OpenRouter models chain...')
@@ -600,7 +595,7 @@ export function createApp(options = {}) {
             console.warn('OpenRouter generation failed:', orErr?.code || orErr?.message)
             if (process.env.GEMINI_API_KEY) {
               console.log('Falling back to Google Gemini direct...')
-              await validateCast.preflight?.({ provider: 'gemini' })
+              castPlan = await validateCast.preflight?.({ provider: 'gemini' })
               output = await (options.generateWithGemini || generateWithGemini)({ photoBuffer: req.file.buffer, sceneId, characterId, backgroundStyle, people, guests: guestList, references })
               provider = 'gemini'
             } else {
@@ -642,7 +637,8 @@ export function createApp(options = {}) {
       let castValidation = null
       if (provider !== 'fallback') {
         try {
-          castValidation = await validateCast({ references, outputBuffer: output, character, scene, people, provider })
+          const check = castPlan?.validate || validateCast
+          castValidation = await check({ references, outputBuffer: output, character, scene, people, provider })
           if (castValidation?.version !== 'closed-cast-v1') throw new Error('Missing validation receipt')
         } catch (error) {
           const rejected = error?.code === 'OUTPUT_CAST_REJECTED'

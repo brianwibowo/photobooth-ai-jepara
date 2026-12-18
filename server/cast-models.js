@@ -2,6 +2,11 @@ export const DEFAULT_CAST_MODELS = Object.freeze({
   openrouter: 'google/gemini-3.5-flash-lite',
   gemini: 'gemini-3.5-flash-lite',
 })
+export const DEFAULT_BACKUP_CAST_MODEL = 'openai/gpt-4.1-mini'
+
+export function resolveBackupCastModel(configured) {
+  return resolveCastModel('openrouter', configured?.trim() || DEFAULT_BACKUP_CAST_MODEL)
+}
 
 // Gemini 2.5 Flash retired on 2026-12-01. Migrate pinned VPS .env values too,
 // while preserving explicitly selected models that are not these exact aliases.
