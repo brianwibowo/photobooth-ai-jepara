@@ -4,6 +4,7 @@ import sharp from 'sharp'
 import { fileURLToPath } from 'node:url'
 import { characters, scenes, characterScenes, logos, homeStories, getScenesForCharacter, backgroundCatalog, BACKGROUND_STYLES } from '../src/data.js'
 import { ATTRACT_VIDEO } from '../src/attract-video.js'
+import { SOUNDTRACK } from '../src/soundtrack.js'
 
 const paths = new Set([
   ...characters.flatMap(({ image, reference, bodyReference }) => [image, reference, ...(bodyReference ? [bodyReference] : [])]),
@@ -20,6 +21,10 @@ try {
   if (crypto.createHash('sha256').update(video).digest('hex') !== ATTRACT_VIDEO.sha256) issues.push('Hash video layar tunggu berubah.')
   if (video.toString('ascii', 4, 8) !== 'ftyp') issues.push('Video layar tunggu bukan MP4 yang valid.')
 } catch { issues.push('Video layar tunggu belum tersedia atau tidak valid.') }
+try {
+  const mp3 = await readFile(fileURLToPath(new URL(`../public${SOUNDTRACK.src}`, import.meta.url)))
+  if (crypto.createHash('sha256').update(mp3).digest('hex') !== SOUNDTRACK.sha256) issues.push('Hash musik photobooth berubah.')
+} catch { issues.push('Musik photobooth belum tersedia.') }
 for (const asset of paths) {
   if (!asset?.startsWith('/assets/')) {
     issues.push(`Path aset tidak valid: ${asset}`)
@@ -67,5 +72,5 @@ if (issues.length) {
   console.error(issues.join('\n'))
   process.exitCode = 1
 } else {
-  console.log(`Aset valid: ${characters.length} tokoh, ${characterScenes.length} aktivitas, ${backgroundCatalog.length} lokasi × ${BACKGROUND_STYLES.length} nuansa, ${logos.length} logo (${paths.size} gambar + 1 video; hash aset dan rasio latar terverifikasi).`)
+  console.log(`Aset valid: ${characters.length} tokoh, ${characterScenes.length} aktivitas, ${backgroundCatalog.length} lokasi × ${BACKGROUND_STYLES.length} nuansa, ${logos.length} logo (${paths.size} gambar + 1 video + 1 MP3, hash aset dan rasio latar terverifikasi).`)
 }

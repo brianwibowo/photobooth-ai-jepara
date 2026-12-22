@@ -36,7 +36,7 @@ hasil/QR (termasuk grace) dilindungi; setelah proses tersebut berakhir, timer
 video memperoleh lima menit baru. Video berhenti ketika tab disembunyikan,
 dan kembali ke tab memulai lima menit baru.
 
-Video awal diputar **tanpa suara** untuk mendukung autoplay kiosk, dengan rasio
+Audio bawaan video dimatikan agar musik terpisah bisa mengiringinya. Video diputar dengan rasio
 utuh (`contain`), tanpa crop atau permintaan fullscreen browser. Jika media
 gagal, autoplay ditolak, atau pemutaran menunggu lebih dari 12 detik, layar
 menampilkan gerbang/logo museum dan tetap dapat ditutup dengan satu sentuhan.
@@ -55,6 +55,26 @@ File diputar dari aplikasi, tanpa embed atau permintaan YouTube. Sumber asli
 tidak ikut Docker; video produksi ikut `public`/build, dengan dukungan HTTP
 byte range. Saat mengganti video, gunakan nama versi baru dan perbarui manifest
 hash agar cache browser tetap sesuai.
+
+## Musik photobooth
+
+Berkas `public/assets/audio/soundtrack-photobooth-v1.mp3` diputar berulang oleh
+satu pemutar. Musik masuk dan mereda selama 0,6 detik. Beranda senyap sampai
+pengunjung memilih **Mulai Foto** atau **Lihat Galeri**. Musik berlanjut
+dari posisi terakhir supaya pengunjung berikutnya mendapat bagian lagu yang berbeda.
+
+| Layar | Volume aplikasi |
+| --- | --- |
+| Pilih tokoh, pilih tempat, cek foto, proses AI, hasil dan galeri | 0,20 |
+| Kamera dan hitung mundur | 0,10 |
+| Video layar tunggu saat diputar | 0,12 |
+| Beranda, gambar pengganti video atau tab tersembunyi | Senyap |
+
+Sesuaikan speaker museum agar percakapan biasa tetap terdengar di depan kamera.
+Setelah membuka ulang browser, petugas bisa mengetuk **Lihat Galeri** lalu
+menutupnya untuk mengaktifkan audio sebelum video pertama. Jika browser menolak
+pemutaran atau perangkat tidak mendukung pengaturan volume, aplikasi tetap
+bisa dipakai tanpa musik. Pengaturan volume dan hash MP3 ada di `src/soundtrack.js`.
 
 ## Deploy Docker ke VPS 2 GB
 

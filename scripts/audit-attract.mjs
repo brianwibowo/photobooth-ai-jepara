@@ -64,14 +64,14 @@ async function waitUntil(check, description) {
 async function session(page) {
   return page.evaluate((key) => JSON.parse(sessionStorage.getItem(key) || 'null'), SESSION_KEY)
 }
-async function createContext({ width = 1920, height = 1080, touch = false, videoFailure = false, blockedPlay = false } = {}) {
+async function createContext({ width = 1920, height = 1080, touch = false, videoFailure = false, blockedPlay = false, blockedAudio = false } = {}) {
   current = Date.now()
   const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch, permissions: ['camera'] })
   const page = await context.newPage()
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.setDefaultTimeout(10000)
-  await page.addInitScript(({ blockedPlay }) => {
+  await page.addInitScript(({ blockedPlay, blockedAudio }) => {
     window.__auditInputTrace = []
     for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'touchstart', 'touchend', 'touchcancel', 'click']) window.addEventListener(type, (event) => {
       window.__auditInputTrace.push({ type, pointerId: event.pointerId, pointerType: event.pointerType, touches: event.touches?.length, changed: event.changedTouches ? [...event.changedTouches].map((touch) => touch.identifier) : undefined })
@@ -83,6 +83,9 @@ async function createContext({ width = 1920, height = 1080, touch = false, video
       window.__auditCameraStream = stream
       return stream
     }
+    if (blockedAudio) {
+      HTMLAudioElement.prototype.play = () => Promise.reject(new DOMException('Audio blocked', 'NotAllowedError'))
+    }
     if (blockedPlay) {
       const play = HTMLMediaElement.prototype.play
       HTMLMediaElement.prototype.play = function () {
@@ -90,7 +93,7 @@ async function createContext({ width = 1920, height = 1080, touch = false, video
         return play.call(this)
       }
     }
-  }, { blockedPlay })
+  }, { blockedPlay, blockedAudio })
   await page.route('https://fonts.googleapis.com/**', (route) => route.abort())
   await page.route('https://fonts.gstatic.com/**', (route) => route.abort())
   if (videoFailure) await page.route('**/assets/videos/*.mp4', (route) => route.fulfill({ status: 404, body: 'Audit: missing video' }))
@@ -154,11 +157,85 @@ async function camera(page) {
   await waitUntil(() => page.locator('.camera-stage video').evaluate((video) => video.videoWidth > 0), 'The fake camera did not start')
 }
 
+async function checkAudio(page, advance, level) {
+  const track = page.locator('audio')
+  assert.equal(await track.count(), 1, 'One soundtrack across all screens')
+  if (level) await waitUntil(() => track.evaluate((a) => a.loop && !a.paused && a.readyState >= 2 && a.currentTime > 0), 'MP3 did not play')
+  await advance(800)
+  const state = await track.evaluate((a) => ({ volume: a.volume, paused: a.paused }))
+  assert.equal(state.paused, level === 0)
+  assert.ok(Math.abs(state.volume - level) < 0.001, `Expected volume ${level}, got ${state.volume}`)
+}
+
 try {
   browser = await chromium.launch({
     ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}),
     headless: true,
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+  })
+
+  await scenario('soundtrack follows gallery, session, camera, privacy reset, idle film and wake', {}, async ({ page, advance }) => {
+    const track = page.locator('audio')
+    assert.ok(await track.evaluate((a) => a.paused && a.preload === 'none' && a.readyState === 0))
+    await page.locator('.home-gallery').click()
+    await page.locator('.gallery-modal').waitFor()
+    await checkAudio(page, advance, 0.2)
+    await track.evaluate((a) => { a.currentTime = 15 })
+    await advance(45000)
+    await page.locator('.gallery-modal').waitFor({ state: 'detached' })
+    await checkAudio(page, advance, 0)
+    await camera(page)
+    await checkAudio(page, advance, 0.1)
+    assert.ok(await track.evaluate((a) => a.currentTime >= 15), 'Resume instead of repeating the intro')
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    assert.ok(await track.evaluate((a) => a.paused))
+    await page.evaluate(() => {
+      delete document.hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await checkAudio(page, advance, 0.1)
+    await advance(120000)
+    await page.locator('.home').waitFor()
+    await checkAudio(page, advance, 0)
+    await advance(180000)
+    await overlay(page).waitFor()
+    await checkAudio(page, advance, 0.12)
+    assert.ok(await overlay(page).locator('video').evaluate((v) => v.muted && !v.paused))
+    await page.mouse.click(50, 50)
+    await overlay(page).waitFor({ state: 'detached' })
+    await checkAudio(page, advance, 0)
+  })
+
+  await scenario('soundtrack refusal leaves camera and idle film usable', { blockedAudio: true }, async ({ page, advance }) => {
+    await camera(page)
+    await advance(120001)
+    await page.locator('.home').waitFor()
+    await advance(180000)
+    await overlay(page).waitFor()
+    await waitUntil(() => overlay(page).locator('video').evaluate((v) => !v.paused && v.currentTime > 0), 'MP4 should play without music')
+    assert.ok(await page.locator('audio').evaluate((a) => a.paused))
+  })
+
+  await scenario('a missing soundtrack does not block navigation or retry on every tap', {}, async ({ page, advance }) => {
+    let attempts = 0
+    await page.route('**/assets/audio/*.mp3', (route) => {
+      attempts++
+      return route.fulfill({ status: 404, body: 'Missing soundtrack' })
+    })
+    await page.locator('.home-start').click()
+    await waitUntil(() => page.locator('audio').evaluate((a) => !!a.error), 'Expected MP3 failure')
+    await page.locator('.character-card').first().click()
+    await page.getByRole('button', { name: 'Pilih tempat' }).click()
+    await page.locator('.scene-card').first().waitFor()
+    assert.equal(attempts, 1)
+    await advance(120001)
+    await page.locator('.home').waitFor()
+    await page.unroute('**/assets/audio/*.mp3')
+    await page.locator('.home-start').click()
+    await checkAudio(page, advance, 0.2)
   })
 
   await scenario('five-minute boundary, real video playback, loop and pointer wake', {}, async ({ page, advance, record }) => {
@@ -336,6 +413,7 @@ try {
     await page.getByRole('button', { name: /^Buat foto kenangan/ }).click()
     await page.locator('.generating').waitFor()
     await waitUntil(() => Promise.resolve(calls.length === before + 1), 'The fake generation did not start')
+    await checkAudio(page, advance, 0.2)
     await advance(ATTRACT_IDLE_MS * 2)
     await absent(page)
     assert.equal(await page.locator('.generating').count(), 1)
@@ -343,6 +421,7 @@ try {
     releaseGeneration = undefined
     holdGeneration = false
     await page.locator('.result').waitFor()
+    await checkAudio(page, advance, 0.2)
     await absent(page)
     await advance(30000)
     await absent(page)

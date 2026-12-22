@@ -6,6 +6,8 @@ import './styles.css'
 import { IDLE_MS, readSnapshot, writeSnapshot, clearSnapshot, savePhoto, loadPhoto, removePhoto, cleanupPhotos } from './session-store.js'
 import { useAttractScreen } from './useAttractScreen.js'
 import { AttractScreen } from './AttractScreen.jsx'
+import { SOUNDTRACK } from './soundtrack.js'
+import { useSoundtrack } from './useSoundtrack.js'
 
 const STEPS = ['character', 'scene', 'camera', 'confirm']
 const STEP_LABELS = ['Tokoh', 'Tempat', 'Foto', 'Cek foto']
@@ -54,6 +56,8 @@ function App() {
   const snapshotRef = useRef(null)
   const captureBusyRef = useRef(false)
   const attract = useAttractScreen({ blocked: !hydrated || screen === 'generating' || screen === 'result', onEnter: newSession })
+  const [filmPlaying, setFilmPlaying] = useState(false)
+  const soundtrack = useSoundtrack({ hydrated, screen, galleryOpen: isGalleryOpen, filmPlaying: attract.active && filmPlaying })
 
   const scene = useMemo(() => sceneId ? getSceneForCharacter(sceneId, characterId, backgroundStyle) : null, [sceneId, characterId, backgroundStyle])
   const character = useMemo(() => characters.find((item) => item.id === characterId) || null, [characterId])
@@ -350,7 +354,8 @@ function App() {
   if (!hydrated) return <main className="generating screen-content"><p role="status">Memulihkan sesi…</p></main>
 
   return <div className="app-shell">
-    <div className="kiosk-content" inert={attract.active || attract.waking} aria-hidden={attract.active || attract.waking ? true : undefined}>
+    <audio ref={soundtrack.ref} src={SOUNDTRACK.src} loop preload="none" />
+    <div className="kiosk-content" onClickCapture={soundtrack.onClickCapture} inert={attract.active || attract.waking} aria-hidden={attract.active || attract.waking ? true : undefined}>
     {screen === 'home' && <Home onStart={begin} onGallery={openGallery} paused={attract.active || attract.waking} />}
     {screen === 'scene' && <ScenePicker scene={scene} character={character} backgroundStyle={backgroundStyle} onStyle={chooseBackgroundStyle} onSelect={chooseScene} onNext={() => { if (scene && character) go('camera') }} onBack={() => go('character')} />}
     {screen === 'character' && <CharacterPicker character={character} onSelect={(id) => { if (id !== characterId) { setRequestId(null); setSceneId(null) }; setCharacterId(id) }} onNext={() => { if (character) go('scene') }} onBack={newSession} />}
@@ -363,7 +368,7 @@ function App() {
     {isGalleryOpen && <GalleryModal items={gallery} loading={galleryLoading} error={galleryError} onRetry={loadGallery} onClose={closeGallery} selectedPhoto={galleryDetail} onPhotoSelect={setGalleryDetail} />}
     {screen === 'result' && resultResetRemaining !== null && <ResultExpiryDialog remaining={resultResetRemaining} extending={resultExtending} error={resultSessionError} canExtend={Boolean(result?.session?.extendEndpoint)} onContinue={extendResultSession} onExit={newSession} />}
     </div>
-    {(attract.active || attract.waking) && <AttractScreen waking={attract.waking} />}
+    {(attract.active || attract.waking) && <AttractScreen waking={attract.waking} onPlaybackChange={setFilmPlaying} />}
   </div>
 }
 
