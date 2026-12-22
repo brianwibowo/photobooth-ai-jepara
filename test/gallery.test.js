@@ -9,7 +9,11 @@ import { createApp } from '../server/index.js'
 import { mockCastValidation } from './helpers/mock-cast.js'
 
 function galleryItem(id) {
-  return { thumbnailUrl: `/api/gallery/image/${id}-thumb.webp`, previewUrl: `/api/gallery/preview/${id}-thumb.webp` }
+  return {
+    thumbnailUrl: `/api/gallery/image/${id}-thumb.webp`,
+    previewUrl: `/api/gallery/preview/${id}-thumb.webp`,
+    jpgUrl: `/api/gallery/jpg/${id}.jpg`,
+  }
 }
 
 test('gallery returns at most the eight newest eligible results, including when clients request more', async (t) => {
@@ -67,21 +71,27 @@ test('gallery includes both AI providers, repairs legacy OpenRouter rows once, a
     for (const url of Object.values(galleryItem(id))) assert.equal((await fetch(base() + url)).status, 404)
   }
   for (const [id, width, height] of [[1, 1280, 720], [2, 720, 1200]]) {
-    const response = await fetch(base() + galleryItem(id).previewUrl)
-    assert.equal(response.status, 200)
-    assert.equal(response.headers.get('content-type'), 'image/webp')
-    assert.match(response.headers.get('cache-control'), /no-cache/)
-    const info = await sharp(Buffer.from(await response.arrayBuffer())).metadata()
-    assert.deepEqual([info.format, info.width, info.height], ['webp', width, height])
+    const { previewUrl, jpgUrl } = galleryItem(id)
+    const [webp, jpeg] = await Promise.all([previewUrl, jpgUrl].map(url => fetch(base() + url)))
+    for (const [response, format] of [[webp, 'webp'], [jpeg, 'jpeg']]) {
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('content-type'), `image/${format}`)
+      assert.match(response.headers.get('cache-control'), /no-cache/)
+      const info = await sharp(Buffer.from(await response.arrayBuffer())).metadata()
+      assert.deepEqual([info.format, info.width, info.height], [format, width, height])
+    }
+    assert.match(jpeg.headers.get('content-disposition'), /^inline; filename="[a-zA-Z0-9._-]+\.jpg"$/)
   }
   // Expiry and moderation still apply to previously cached previews.
   const expired = '2026-10-22T04:00:00Z'
   instance.db.prepare('UPDATE results SET expires_at = ? WHERE id = 2').run(expired)
   assert.equal((await fetch(base() + galleryItem(2).previewUrl)).status, 404)
+  assert.equal((await fetch(base() + galleryItem(2).jpgUrl)).status, 404)
   instance.db.prepare('UPDATE results SET expires_at = ? WHERE id = 2').run('2026-10-24T04:00:00Z')
   // A later decision to hide a repaired row must survive subsequent restarts.
   instance.db.prepare('UPDATE results SET is_public = 0 WHERE id = 1').run()
   assert.equal((await fetch(base() + galleryItem(1).previewUrl)).status, 404)
+  assert.equal((await fetch(base() + galleryItem(1).jpgUrl)).status, 404)
   await new Promise((resolve) => server.close(resolve)); await instance.close()
   instance = createApp({ dataDir: dir, validateCast: mockCastValidation, now: () => now, emailOptions: { env: {}, autoStart: false } })
   server = instance.app.listen(0, '127.0.0.1')
@@ -92,6 +102,11 @@ test('gallery includes both AI providers, repairs legacy OpenRouter rows once, a
   const fallback = await fetch(base() + galleryItem(2).previewUrl)
   assert.equal(fallback.status, 200)
   assert.equal(fallback.url, base() + galleryItem(2).thumbnailUrl)
+  const jpeg = await fetch(base() + galleryItem(2).jpgUrl)
+  assert.equal(jpeg.status, 200)
+  assert.equal(jpeg.headers.get('content-type'), 'image/jpeg')
+  const info = await sharp(Buffer.from(await jpeg.arrayBuffer())).metadata()
+  assert.deepEqual([info.format, info.width, info.height], ['jpeg', 640, 480])
   assert.equal((await fetch(base() + '/api/gallery/image/1-thumb.webp')).status, 404)
 })
 
@@ -117,7 +132,7 @@ test('a new OpenRouter result is published with gallery previews without exposin
   const result = await response.json()
   assert.equal(result.provider, 'openrouter')
   const gallery = await (await fetch(base + '/api/gallery')).json()
-  assert.deepEqual(gallery, { items: [{ thumbnailUrl: result.thumbnailUrl, previewUrl: result.previewUrl }] })
+  assert.deepEqual(gallery, { items: [{ thumbnailUrl: result.thumbnailUrl, previewUrl: result.previewUrl, jpgUrl: result.jpgUrl }] })
   assert.equal((await fetch(base + gallery.items[0].thumbnailUrl)).status, 200)
   assert.equal((await fetch(base + gallery.items[0].previewUrl)).status, 200)
   assert.equal(JSON.stringify(gallery).includes('/api/download/'), false)

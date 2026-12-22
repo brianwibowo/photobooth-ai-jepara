@@ -320,6 +320,7 @@ function App() {
       })
     } catch (err) {
       setGallery([])
+      setGalleryDetail(null)
       setGalleryError(err.message || 'Galeri tidak dapat dimuat. Coba lagi.')
     } finally { setGalleryLoading(false) }
   }
@@ -639,8 +640,8 @@ function ResultExpiryDialog({ remaining, extending, error, canExtend, onContinue
 function handleGalleryDialogKey(event, dialogRef, onClose) {
   if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return }
   if (event.key !== 'Tab') return
-  const buttons = [...dialogRef.current.querySelectorAll('button:not(:disabled)')]
-  const first = buttons[0]; const last = buttons[buttons.length - 1]
+  const controls = dialogRef.current.querySelectorAll('button:not(:disabled), a[href]')
+  const first = controls[0]; const last = controls[controls.length - 1]
   if (!first) return
   if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { event.preventDefault(); last.focus() }
   else if (!event.shiftKey && (document.activeElement === last || document.activeElement === dialogRef.current)) { event.preventDefault(); first.focus() }
@@ -655,11 +656,11 @@ function GalleryModal({ items, loading, error, onRetry, onClose, selectedPhoto, 
     const previousFocus = document.activeElement
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    if (!selectedPhoto) dialogRef.current?.focus()
+    if (!selectedItem) dialogRef.current?.focus()
     return () => { document.body.style.overflow = previousOverflow; if (previousFocus?.isConnected) previousFocus.focus() }
   }, [])
   return <>
-    <div className="modal-backdrop" onClick={onClose} inert={selectedPhoto ? true : undefined} aria-hidden={selectedPhoto ? true : undefined}>
+    <div className="modal-backdrop" onClick={onClose} inert={selectedItem ? true : undefined} aria-hidden={selectedItem ? true : undefined}>
       <section className="gallery-modal" ref={dialogRef} tabIndex="-1" role="dialog" aria-modal="true" aria-labelledby="gallery-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => handleGalleryDialogKey(event, dialogRef, onClose)}>
         <div className="modal-header"><div><p className="eyebrow">ARSIP VISUAL MUSEUM</p><h2 id="gallery-title">Galeri <em>terbaru.</em></h2></div><button className="close-button" onClick={onClose} aria-label="Tutup galeri">×</button></div>
         {loading ? <div className="gallery-status" role="status">Memuat galeri terbaru…</div> : error ? <div className="gallery-status error-message" role="alert">{error}<button className="text-button" onClick={onRetry}>Coba lagi</button></div> : <div className="gallery-grid">{visibleItems.length ? visibleItems.map((item, index) => {
@@ -673,7 +674,7 @@ function GalleryModal({ items, loading, error, onRetry, onClose, selectedPhoto, 
         }) : <div className="empty-gallery">Belum ada hasil di galeri. Jadilah yang pertama membuat kisah.</div>}</div>}
       </section>
     </div>
-    {selectedPhoto && <GalleryPhotoDialog photo={selectedPhoto} preview={selectedItem?.previewUrl} total={visibleItems.length} returnFocusRef={photoTriggerRef} onClose={() => onPhotoSelect(null)} />}
+    {selectedItem && <GalleryPhotoDialog key={selectedPhoto.src} photo={selectedPhoto} item={selectedItem} total={visibleItems.length} returnFocusRef={photoTriggerRef} onClose={() => onPhotoSelect(null)} />}
   </>
 }
 
@@ -690,8 +691,11 @@ function GalleryImage({ thumbnail, preview, detail = false, alt }) {
   </picture>
 }
 
-function GalleryPhotoDialog({ photo, preview, total, returnFocusRef, onClose }) {
+function GalleryPhotoDialog({ photo, item, total, returnFocusRef, onClose }) {
   const dialogRef = useRef(null)
+  const [jpgState, setJpgState] = useState('loading')
+  const jpgReady = Boolean(item.jpgUrl) && jpgState === 'ready'
+  const alt = `Foto kenangan pengunjung museum ${photo.index + 1}`
   useEffect(() => {
     const previousFocus = returnFocusRef.current || document.activeElement
     dialogRef.current?.focus()
@@ -702,7 +706,17 @@ function GalleryPhotoDialog({ photo, preview, total, returnFocusRef, onClose }) 
   }, [returnFocusRef])
   return <div className="modal-backdrop gallery-detail-backdrop" onClick={onClose}><section className="gallery-detail" ref={dialogRef} tabIndex="-1" role="dialog" aria-modal="true" aria-labelledby="gallery-detail-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => handleGalleryDialogKey(event, dialogRef, onClose)}>
     <div className="modal-header"><div><p className="eyebrow">FOTO {photo.index + 1} DARI {total}</p><h2 id="gallery-detail-title">Foto <em>kenangan.</em></h2></div><button className="close-button" onClick={onClose} aria-label="Tutup detail foto">×</button></div>
-    <GalleryImage thumbnail={photo.src} preview={preview} detail alt={`Foto kenangan pengunjung museum ${photo.index + 1}`} />
+    {item.jpgUrl ? (
+      jpgState === 'failed' ? <div className="gallery-status" role="alert">
+        Foto JPG gagal dimuat. <button className="text-button" onClick={() => setJpgState('loading')}>Coba lagi</button>
+      </div> : <img className="gallery-detail-image" src={item.jpgUrl} alt={alt} onLoad={() => setJpgState('ready')} onError={() => setJpgState('failed')} />
+    ) : <GalleryImage thumbnail={photo.src} preview={item.previewUrl} detail alt={alt} />}
+    {!item.jpgUrl && <p className="gallery-file-notice" role="status">JPG foto ini belum tersedia.</p>}
+    {item.jpgUrl && jpgState === 'loading' && <p className="gallery-file-notice" role="status">Memuat foto JPG…</p>}
+    <div className="gallery-file-actions">
+      <a className="button secondary" href={jpgReady ? item.jpgUrl : undefined} download aria-disabled={!jpgReady}>Simpan JPG</a>
+      <button className="button primary" disabled={!jpgReady} onClick={() => window.print()}>Cetak Foto</button>
+    </div>
   </section></div>
 }
 

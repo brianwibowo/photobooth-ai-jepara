@@ -194,12 +194,13 @@ kontrak output; master PNG mempertahankan proporsi hasil provider tanpa stretchi
 Pada loading, foto tampil utuh dalam bingkai persegi panjang tanpa crop,
 termasuk orang di ujung foto grup. Ini hanya pratinjau; input AI adalah foto utuh.
 
-Galeri menampilkan maksimal delapan hasil terbaru. Saat foto dibuka, atau saat
-kartu membutuhkan lebih banyak piksel pada layar berkepadatan tinggi, galeri
-memakai pratinjau WebP hingga 1280 piksel pada sisi terpanjang. Pratinjau
-dibuat dari master yang masih tersimpan. Jika arsip hanya memiliki thumbnail,
-galeri memakai thumbnail tersebut. Tombol **×**, Escape, atau sentuhan di luar
-detail mengembalikan pengunjung ke daftar galeri.
+Galeri menampilkan maksimal delapan hasil terbaru. Kartu galeri memakai WebP.
+Saat pengunjung membuka foto, layar **Foto kenangan** menampilkan JPG dengan
+tombol **Simpan JPG** dan **Cetak Foto**. Cetak membuka dialog cetak browser
+untuk satu foto pilihan. Gambar galeri dibuat dari master yang masih tersimpan
+hingga 1280 piksel pada sisi terpanjang. Jika arsip hanya memiliki thumbnail,
+JPG memakai resolusi thumbnail tersebut. Tombol **×**, Escape, atau sentuhan
+di luar detail mengembalikan pengunjung ke daftar galeri.
 Pengunjung mendapat tautan unduh master melalui QR pribadi pada layar hasil.
 
 Refresh memulihkan sesi aktif pada tab yang sama: pilihan tempat/tokoh/nuansa,
@@ -300,7 +301,7 @@ akun mendukungnya, [app password memerlukan 2-Step Verification](https://support
 ## Main API
 
 - `GET /api/health`: readiness and provider mode.
-- `GET /api/gallery?limit=8` returns thumbnail and preview URLs for the newest public photos (default and maximum 8).
+- `GET /api/gallery?limit=8` returns WebP thumbnail and preview URLs plus a JPEG URL for each public photo (up to eight).
 - `POST /api/generate`: internal multipart camera capture with `photo`, `sceneId`, and `characterId`; optional `backgroundStyle` is `vintage` (default) or `warna`, and invalid values return `400 BACKGROUND_STYLE_INVALID`; optional `people` (1–4) is accepted independently; legacy `guests` data is validated when supplied; the kiosk does not expose a file-upload control.
 - `GET /api/generations/:id`: status privat running/complete/failed; hasil kedaluwarsa tidak dipulihkan.
 - `POST /api/results/:token/email`: token sesi aktif + JSON `{ "email": "..." }`; membuat job pengiriman lampiran.

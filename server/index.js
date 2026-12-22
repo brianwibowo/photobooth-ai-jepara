@@ -36,9 +36,16 @@ const GALLERY_LIMIT = 8
 const safeJson = (value, fallback) => {
   try { return JSON.parse(value) } catch { return fallback }
 }
+function galleryJpgName(thumbnail) {
+  return thumbnail.replace(/-thumb\.webp$/, '.jpg')
+}
 function galleryUrls(row) {
   const file = encodeURIComponent(row.thumbnail_file)
-  return { thumbnailUrl: `/api/gallery/image/${file}`, previewUrl: `/api/gallery/preview/${file}` }
+  return {
+    thumbnailUrl: `/api/gallery/image/${file}`,
+    previewUrl: `/api/gallery/preview/${file}`,
+    jpgUrl: `/api/gallery/jpg/${encodeURIComponent(galleryJpgName(row.thumbnail_file))}`,
+  }
 }
 const uniqueToken = () => crypto.randomBytes(32).toString('base64url')
 const csvEscape = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
@@ -225,7 +232,10 @@ export function createApp(options = {}) {
       }
     })
     remove(rows)
-    for (const row of rows) previewCache.delete(row.thumbnail_file)
+    for (const row of rows) {
+      previewCache.delete(row.thumbnail_file)
+      previewCache.delete(galleryJpgName(row.thumbnail_file))
+    }
     await Promise.all(rows.flatMap((row) => [row.image_file, row.thumbnail_file]).map(async (file) => {
       if (!/^[a-zA-Z0-9._-]+(?:-thumb)?\.(?:png|webp)$/.test(file || '')) return
       try { await fs.unlink(path.join(generatedDir, file)) } catch (error) { if (error?.code !== 'ENOENT') console.error('Expired file cleanup failed') }
@@ -507,30 +517,47 @@ export function createApp(options = {}) {
     if (!row) return res.status(404).send('Gambar tidak ditemukan.')
     res.type('image/webp').set('Cache-Control', 'public, max-age=604800, immutable').sendFile(path.join(generatedDir, row.thumbnail_file))
   })
-  app.get('/api/gallery/preview/:file', async (req, res) => {
-    const file = req.params.file
+  function encodeGalleryPreview(file, format) {
+    const image = sharp(path.join(generatedDir, file), { limitInputPixels: maxPixels })
+      .rotate().resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+    if (format === 'jpeg') return image.flatten({ background: 'white' }).jpeg({ quality: 92, chromaSubsampling: '4:4:4' }).toBuffer()
+    return image.webp({ quality: 90 }).toBuffer()
+  }
+
+  async function serveGalleryPreview(file, format, res) {
     const row = publicGalleryImage(file)
     res.set('Cache-Control', 'private, no-cache')
     if (!row || !/^[a-zA-Z0-9._-]+\.(png|webp)$/.test(row.image_file)) return res.sendStatus(404)
-    if (previewCache.has(file)) return res.type('image/webp').send(previewCache.get(file))
-
-    // Coalesce requests for the same master and bound concurrent conversions on the kiosk VPS.
-    let pending = pendingPreviews.get(file)
-    if (!pending) {
-      if (pendingPreviews.size >= GALLERY_LIMIT) return res.redirect(302, galleryUrls(row).thumbnailUrl)
-      pending = sharp(path.join(generatedDir, row.image_file), { limitInputPixels: maxPixels })
-        .rotate().resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 90 }).toBuffer()
-        .finally(() => pendingPreviews.delete(file))
-      pendingPreviews.set(file, pending)
+    const jpg = format === 'jpeg'
+    const key = jpg ? galleryJpgName(file) : file
+    let preview = previewCache.get(key)
+    if (!preview) {
+      let pending = pendingPreviews.get(key)
+      if (!pending) {
+        // Leave room for one detail request while all eight grid images are being converted.
+        if (pendingPreviews.size >= GALLERY_LIMIT + (jpg ? 1 : 0)) {
+          return jpg ? res.set('Retry-After', '1').sendStatus(503) : res.redirect(302, galleryUrls(row).thumbnailUrl)
+        }
+        pending = encodeGalleryPreview(row.image_file, format)
+        // Some older results still have a thumbnail even after losing their master.
+        if (jpg) pending = pending.catch(() => encodeGalleryPreview(row.thumbnail_file, format))
+        pending = pending.finally(() => pendingPreviews.delete(key))
+        pendingPreviews.set(key, pending)
+      }
+      try { preview = await pending } catch { /* Handle unavailable archives below. */ }
+      if (!publicGalleryImage(file)) return res.sendStatus(404)
+      if (!preview) return jpg ? res.sendStatus(404) : res.redirect(302, galleryUrls(row).thumbnailUrl)
+      if (!previewCache.has(key) && previewCache.size >= GALLERY_LIMIT) previewCache.delete(previewCache.keys().next().value)
+      previewCache.set(key, preview)
     }
-    let preview
-    try { preview = await pending } catch { /* Older archives may retain only their thumbnail. */ }
-    if (!publicGalleryImage(file)) return res.sendStatus(404)
-    if (!preview) return res.redirect(302, galleryUrls(row).thumbnailUrl)
-    if (!previewCache.has(file) && previewCache.size >= GALLERY_LIMIT) previewCache.delete(previewCache.keys().next().value)
-    previewCache.set(file, preview)
-    res.type('image/webp').send(preview)
+    if (jpg) res.set('Content-Disposition', `inline; filename="foto-kartini-${key}"`)
+    res.type(`image/${format}`).send(preview)
+  }
+  app.get('/api/gallery/preview/:file', (req, res) => serveGalleryPreview(req.params.file, 'webp', res))
+  app.get('/api/gallery/jpg/:file', (req, res) => {
+    const file = req.params.file
+    if (!file.endsWith('.jpg')) return res.sendStatus(404)
+    return serveGalleryPreview(file.slice(0, -4) + '-thumb.webp', 'jpeg', res)
   })
 
   function resultAvailable(row) {

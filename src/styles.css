@@ -241,7 +241,11 @@ h1 em, h2 em { color: var(--coral); font-weight: 500; }
 .gallery-detail .modal-header h2 { font-size: clamp(28px, 3vw, 42px); }
 .gallery-detail .eyebrow { margin-bottom: 8px; }
 .gallery-detail .close-button, .gallery-modal .close-button { flex-shrink: 0; }
-.gallery-detail-image { display: block; width: 100%; max-height: 64dvh; object-fit: contain; background: var(--ink-deep); }
+.gallery-detail-image { display: block; width: 100%; max-height: min(64dvh, max(120px, calc(90dvh - 225px))); object-fit: contain; background: var(--ink-deep); }
+.gallery-file-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.gallery-file-actions .button { min-height: 46px; padding: 10px 18px; font-size: 16px; }
+.gallery-file-actions a[aria-disabled="true"] { opacity: .5; }
+.gallery-file-notice { margin: 12px 0 0; color: var(--muted); }
 .empty-gallery, .gallery-status { grid-column: 1 / -1; text-align: center; padding: 50px; font-size: 18px; color: var(--muted); }
 .gallery-status .text-button { display: block; margin: 16px auto 0; }
 
@@ -390,6 +394,7 @@ h1 em, h2 em { color: var(--coral); font-weight: 500; }
   .modal-header h2 { font-size: 34px; }
   .gallery-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .gallery-grid img { max-height: none; }
+  .gallery-file-actions .button { flex: 1; white-space: nowrap; }
   .modal-copy { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -402,6 +407,15 @@ h1 em, h2 em { color: var(--coral); font-weight: 500; }
   .result-layout { display: block; }
   .polaroid { box-shadow: none; max-width: 100%; padding: 0; }
   .polaroid > img { height: auto; max-height: none; }
+
+  /* A gallery photo can be opened over either the home or the result screen. */
+  html:has(.gallery-detail), body:has(.gallery-detail) { min-width: 0; overflow: visible !important; background: white; }
+  .app-shell:has(.gallery-detail), .kiosk-content:has(.gallery-detail) { display: block; min-height: 0; }
+  .kiosk-content:has(.gallery-detail) > :not(.gallery-detail-backdrop),
+  .gallery-detail > :not(.gallery-detail-image) { display: none !important; }
+  .gallery-detail-backdrop { display: block !important; position: static; padding: 0; overflow: visible; background: none; }
+  .gallery-detail { width: 100%; max-height: none; overflow: visible; background: none; padding: 0; }
+  .gallery-detail-image { width: 100%; height: auto; max-height: 98vh; object-fit: contain; background: white; }
 }
 
 .result-caption { min-width: 0; overflow-wrap: anywhere; }
