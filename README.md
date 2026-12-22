@@ -59,14 +59,15 @@ hash agar cache browser tetap sesuai.
 ## Musik photobooth
 
 Berkas `public/assets/audio/soundtrack-photobooth-v1.mp3` diputar berulang oleh
-satu pemutar. Musik masuk dan mereda selama 0,6 detik. Beranda senyap sampai
+satu pemutar. Musik masuk dan mereda selama 0,6 detik, kecuali saat masuk
+kamera, ketika musik langsung berhenti. Beranda senyap sampai
 pengunjung memilih **Mulai Foto** atau **Lihat Galeri**. Musik berlanjut
 dari posisi terakhir supaya pengunjung berikutnya mendapat bagian lagu yang berbeda.
 
 | Layar | Volume aplikasi |
 | --- | --- |
 | Pilih tokoh, pilih tempat, cek foto, proses AI, hasil dan galeri | 0,20 |
-| Kamera dan hitung mundur | 0,10 |
+| Kamera dan hitung mundur | 0,00 (hanya bip dan klik) |
 | Video layar tunggu saat diputar | 0,12 |
 | Beranda, gambar pengganti video atau tab tersembunyi | Senyap |
 
@@ -128,8 +129,13 @@ batasan tanpa membutuhkan data tamu. Hasil AI kemudian diperiksa dengan model
 vision sebelum diterbitkan; ini bukan penghitungan wajah deterministik. Konfirmasi foto tetap
 tersedia sebelum generasi, termasuk opsi ambil ulang. Header terpisah dihapus;
 logo ditempatkan di konten utama. Layout mendukung kiosk landscape dan portrait.
-Hitung mundur pengambilan foto berlangsung tujuh detik; ambil ulang memulai
-hitung mundur baru dan keluar dari kamera membatalkan pengambilan.
+Saat pengunjung menekan **Ambil foto**, angka 7 hingga 1 masing-masing
+diiringi satu bip pendek. Bip terakhir sedikit lebih tinggi. Begitu kamera
+menghasilkan gambar JPEG, terdengar satu klik dan musik kembali pada layar
+cek foto. **Ambil ulang** mengulang urutan ini. Keluar dari kamera, pindah
+tab, atau kamera terputus membatalkan hitung mundur. Jika browser memblokir
+Web Audio, angka dan pengambilan foto tetap berfungsi. Penghitung QR tetap
+visual. Efek kamera dibuat di perangkat oleh `src/camera-sounds.js`.
 
 Pada beranda landscape, teks dan gerbang vintage museum mengisi sisi kiri,
 sedangkan foto berjalan mengisi sisi kanan. Foto hasil galeri publik terbaru

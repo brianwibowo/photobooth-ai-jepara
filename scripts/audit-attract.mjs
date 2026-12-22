@@ -167,6 +167,28 @@ async function checkAudio(page, advance, level) {
   assert.ok(Math.abs(state.volume - level) < 0.001, `Expected volume ${level}, got ${state.volume}`)
 }
 
+// Playwright's virtual clock drives the UI, while Web Audio uses its own
+// clock. Observe the actual buffer starts instead of waiting for wall time.
+async function watchCameraSounds(page) {
+  await page.evaluate(() => {
+    window.__cameraCues = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      const music = document.querySelector('audio')
+      const samples = this.buffer.getChannelData(0)
+      const rises = samples.reduce((n, v, i) => n + (v > 0 && samples[i - 1] <= 0 ? 1 : 0), 0)
+      window.__cameraCues.push({
+        at: Date.now(),
+        quiet: music.paused && music.volume === 0,
+        kind: this.buffer.duration > 0.15 ? 'click' : rises > 100 ? 'high' : 'beep',
+        peak: Math.max(...samples.map(Math.abs)),
+      })
+      return start.apply(this, args)
+    }
+  })
+  return () => page.evaluate(() => window.__cameraCues)
+}
+
 try {
   browser = await chromium.launch({
     ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}),
@@ -185,7 +207,7 @@ try {
     await page.locator('.gallery-modal').waitFor({ state: 'detached' })
     await checkAudio(page, advance, 0)
     await camera(page)
-    await checkAudio(page, advance, 0.1)
+    await checkAudio(page, advance, 0)
     assert.ok(await track.evaluate((a) => a.currentTime >= 15), 'Resume instead of repeating the intro')
     await page.evaluate(() => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: true })
@@ -196,7 +218,7 @@ try {
       delete document.hidden
       document.dispatchEvent(new Event('visibilitychange'))
     })
-    await checkAudio(page, advance, 0.1)
+    await checkAudio(page, advance, 0)
     await advance(120000)
     await page.locator('.home').waitFor()
     await checkAudio(page, advance, 0)
@@ -207,6 +229,93 @@ try {
     await page.mouse.click(50, 50)
     await overlay(page).waitFor({ state: 'detached' })
     await checkAudio(page, advance, 0)
+  })
+
+  await scenario('camera plays one cue per digit and one click per valid shot, including retakes', {}, async ({ page, advance }) => {
+    const readCues = await watchCameraSounds(page)
+    await camera(page)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) {
+        await page.getByRole('button', { name: /Ambil ulang/ }).click()
+        await waitUntil(() => page.locator('.camera-stage video').evaluate((v) => v.videoWidth > 0), 'Camera did not restart')
+      }
+      await page.locator('.capture-button').click()
+      for (let digit = 7; digit >= 1; digit--) {
+        assert.equal(await page.locator('.camera-countdown').textContent(), String(digit))
+        assert.equal((await readCues()).length, attempt * 8 + 8 - digit)
+        await advance(1000)
+      }
+      await page.locator('.confirm-screen').waitFor()
+      const cues = (await readCues()).slice(attempt * 8)
+      assert.deepEqual(cues.map((c) => c.kind), [...Array(6).fill('beep'), 'high', 'click'])
+      assert.deepEqual(cues.map((c) => c.at - cues[0].at), [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000])
+      assert.ok(cues.every((c) => c.quiet && c.peak > 0 && c.peak < 0.5))
+      await checkAudio(page, advance, 0.2)
+    }
+  })
+
+  await scenario('cancelled countdowns and failed captures never play the shutter', {}, async ({ page, advance }) => {
+    const readCues = await watchCameraSounds(page)
+    await camera(page)
+    const start = page.locator('.capture-button')
+    await start.click()
+    await advance(1000)
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      delete document.hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await advance(8000)
+    assert.equal((await readCues()).length, 2)
+    await page.evaluate(() => { HTMLCanvasElement.prototype.toBlob = (done) => done(null) })
+    await start.click()
+    current += 7100
+    await page.clock.runFor(7100)
+    await page.locator('.camera-screen .error-message').waitFor()
+    assert.equal((await readCues()).length, 9)
+    await start.click()
+    await page.locator('.camera-screen .back-button').click()
+    await advance(8000)
+    assert.equal((await readCues()).length, 10)
+    await page.getByRole('button', { name: /Lanjut ke foto/ }).click()
+    await start.click()
+    await page.evaluate(() => window.__auditCameraStream.getVideoTracks()[0].dispatchEvent(new Event('ended')))
+    await page.locator('.camera-start').waitFor()
+    await advance(8000)
+    const cues = await readCues()
+    assert.equal(cues.length, 11)
+    assert.ok(!cues.some((c) => c.kind === 'click'))
+    assert.equal(await page.locator('.confirm-screen').count(), 0)
+  })
+
+  await scenario('a late JPEG cannot trigger a click after leaving the tab', {}, async ({ page }) => {
+    const readCues = await watchCameraSounds(page)
+    await camera(page)
+    await page.evaluate(() => {
+      HTMLCanvasElement.prototype.toBlob = (done) => { window.__finishCapture = done }
+    })
+    await page.locator('.capture-button').click()
+    current += 7100
+    await page.clock.runFor(7100)
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      delete document.hidden
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.__finishCapture(new Blob(['delayed'], { type: 'image/jpeg' }))
+    })
+    assert.equal((await readCues()).length, 7)
+    assert.ok(await page.locator('.capture-button').isEnabled())
+  })
+
+  await scenario('camera still captures when Web Audio is unavailable', {}, async ({ page }) => {
+    await page.evaluate(() => { window.AudioContext = undefined })
+    await camera(page)
+    await page.locator('.capture-button').click()
+    current += 7100
+    await page.clock.runFor(7100)
+    await page.locator('.confirm-screen').waitFor()
   })
 
   await scenario('soundtrack refusal leaves camera and idle film usable', { blockedAudio: true }, async ({ page, advance }) => {
@@ -403,6 +512,7 @@ try {
   })
 
   await scenario('generation and active result QR are protected and return starts a fresh idle window', {}, async ({ page, advance }) => {
+    const readCues = await watchCameraSounds(page)
     await camera(page)
     await page.getByRole('button', { name: /^Ambil foto/ }).click()
     current += 7100
@@ -426,6 +536,7 @@ try {
     await advance(30000)
     await absent(page)
     assert.equal(await page.locator('.result').count(), 1, 'The active QR remains visible')
+    assert.equal((await readCues()).length, 8, 'No camera sounds during AI or QR countdown')
     await page.getByRole('button', { name: /Mulai sesi baru/ }).click()
     await page.locator('.home').waitFor()
     await advance(ATTRACT_IDLE_MS - 1)

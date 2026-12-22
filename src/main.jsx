@@ -8,6 +8,7 @@ import { useAttractScreen } from './useAttractScreen.js'
 import { AttractScreen } from './AttractScreen.jsx'
 import { SOUNDTRACK } from './soundtrack.js'
 import { useSoundtrack } from './useSoundtrack.js'
+import { createCameraSounds } from './camera-sounds.js'
 
 const STEPS = ['character', 'scene', 'camera', 'confirm']
 const STEP_LABELS = ['Tokoh', 'Tempat', 'Foto', 'Cek foto']
@@ -234,24 +235,31 @@ function App() {
     }
   }
   function stopCamera() { cameraRequestRef.current += 1; captureBusyRef.current = false; streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null; setCameraReady(false) }
-  function capturePhoto() {
-    if (captureBusyRef.current) return
+  async function capturePhoto(signal, onShutter) {
+    if (captureBusyRef.current || document.hidden) return
     const video = videoRef.current
     if (!cameraReady || !video?.videoWidth || video.readyState < 2 || !streamRef.current?.getVideoTracks().some((track) => track.readyState === 'live')) return setError('Tunggu sampai kamera siap, lalu coba lagi.')
     const activeRequest = cameraRequestRef.current
     const activeSession = sessionIdRef.current
     captureBusyRef.current = true
-    const canvas = document.createElement('canvas'); canvas.width = video.videoWidth; canvas.height = video.videoHeight
-    const ctx = canvas.getContext('2d')
-    ctx.translate(canvas.width, 0); ctx.scale(-1, 1); ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-    canvas.toBlob(async (blob) => {
-      if (activeRequest !== cameraRequestRef.current || activeSession !== sessionIdRef.current) return
-      if (!blob) { captureBusyRef.current = false; return setError('Foto belum siap. Coba ambil ulang.') }
+    const stillActive = () => activeRequest === cameraRequestRef.current && activeSession === sessionIdRef.current
+    try {
+      const canvas = document.createElement('canvas'); canvas.width = video.videoWidth; canvas.height = video.videoHeight
+      const ctx = canvas.getContext('2d')
+      ctx.translate(canvas.width, 0); ctx.scale(-1, 1); ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9))
+      if (!stillActive() || signal.aborted || document.hidden) return
+      if (!blob?.size) return setError('Foto belum siap. Coba ambil ulang.')
+      onShutter()
       const file = new File([blob], 'capture.jpg', { type: 'image/jpeg' })
       try { await savePhoto(activeSession, file) } catch { /* allow capture even if browser storage is blocked */ }
-      if (activeRequest !== cameraRequestRef.current || activeSession !== sessionIdRef.current) { void removePhoto(activeSession).catch(() => {}); return }
+      if (!stillActive()) { void removePhoto(activeSession).catch(() => {}); return }
       setRequestId(null); setPhotoFile(file); replacePhoto(URL.createObjectURL(blob)); stopCamera(); go('confirm')
-    }, 'image/jpeg', 0.9)
+    } catch {
+      if (stillActive()) setError('Foto belum siap. Coba ambil ulang.')
+    } finally {
+      if (stillActive()) captureBusyRef.current = false
+    }
   }
   function validResult(payload) { return payload && /^\/api\/download\/[A-Za-z0-9_-]+$/.test(payload.imageUrl) && typeof payload.qrUrl === 'string' && Number.isFinite(Date.parse(payload.downloadExpiresAt)) }
   function receiveResult(payload) {
@@ -473,17 +481,50 @@ function CharacterPicker({ character, onSelect, onNext, onBack }) {
 
 function CameraScreen({ people, onPeople, videoRef, cameraReady, onStart, onStop, onCapture, onBack, error }) {
   const [countdown, setCountdown] = useState(null)
-  const countdownTimerRef = useRef(null)
-  useEffect(() => { onStart(); return () => { window.clearInterval(countdownTimerRef.current); onStop() } }, [])
-  useEffect(() => { if (!cameraReady) { window.clearInterval(countdownTimerRef.current); setCountdown(null) } }, [cameraReady])
+  const shotRef = useRef(null)
+  function cancelShot() {
+    const shot = shotRef.current
+    if (!shot) return
+    window.clearInterval(shot.timer)
+    shot.controller.abort()
+    shot.sounds?.close()
+    shotRef.current = null
+    setCountdown(null)
+  }
+  useEffect(() => {
+    onStart()
+    const onVisibility = () => { if (document.hidden) cancelShot() }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', cancelShot)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', cancelShot)
+      cancelShot()
+      onStop()
+    }
+  }, [])
+  useEffect(() => { if (!cameraReady) cancelShot() }, [cameraReady])
   function captureWithCountdown() {
-    if (countdown !== null) return
+    if (!cameraReady || shotRef.current || document.hidden) return
+    const shot = { sounds: createCameraSounds(), timer: null, controller: new AbortController() }
+    shotRef.current = shot
     let value = CAPTURE_COUNTDOWN_SECONDS
-    setCountdown(value)
-    countdownTimerRef.current = window.setInterval(() => {
+    const tick = () => {
+      setCountdown(value)
+      shot.sounds?.tick(value)
+    }
+    tick()
+    shot.timer = window.setInterval(async () => {
+      if (shotRef.current !== shot) return
+      if (document.hidden) return cancelShot()
       value -= 1
-      if (value <= 0) { window.clearInterval(countdownTimerRef.current); countdownTimerRef.current = null; setCountdown(null); onCapture() }
-      else setCountdown(value)
+      if (value > 0) return tick()
+      window.clearInterval(shot.timer)
+      await onCapture(shot.controller.signal, () => {
+        shot.sounds?.shutter()
+        shot.sounds = null // Let the click finish across the transition to preview.
+      })
+      if (shotRef.current === shot) cancelShot()
     }, 1000)
   }
   return <main className="flow screen-content horizontal-flow camera-screen"><FlowHeading kicker="03 / AMBIL FOTO" title={<>Senyum, ini akan<br /><em>jadi kenangan.</em></>} copy={`Pastikan semua wajah terlihat. Sentuh Ambil foto, lalu lihat ke kamera selama hitung mundur ${CAPTURE_COUNTDOWN_SECONDS} detik.`}>

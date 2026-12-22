@@ -16,9 +16,10 @@ function play(audio, retry = false) {
 
 export function useSoundtrack({ hydrated, screen, galleryOpen, filmPlaying }) {
   const ref = useRef(null)
-  const volume = filmPlaying ? SOUNDTRACK.film
+  const camera = screen === 'camera'
+  const volume = camera ? SOUNDTRACK.camera
+    : filmPlaying ? SOUNDTRACK.film
     : screen === 'home' && !galleryOpen ? 0
-    : screen === 'camera' ? SOUNDTRACK.camera
     : SOUNDTRACK.session
 
   // Start synchronously inside the visitor's click for browsers that require it.
@@ -30,6 +31,12 @@ export function useSoundtrack({ hydrated, screen, galleryOpen, filmPlaying }) {
   useEffect(() => {
     const audio = ref.current
     if (!hydrated || !audio) return
+    // Do not let the usual fade overlap even the first countdown cue.
+    if (camera && !volume) {
+      audio.pause()
+      try { audio.volume = 0 } catch { /* Hardware-only volume. Playback is paused. */ }
+      return
+    }
     let frame
     const stop = () => {
       cancelAnimationFrame(frame)
@@ -62,7 +69,7 @@ export function useSoundtrack({ hydrated, screen, galleryOpen, filmPlaying }) {
       window.removeEventListener('pagehide', stop)
       window.removeEventListener('pageshow', sync)
     }
-  }, [hydrated, volume, filmPlaying])
+  }, [hydrated, volume, filmPlaying, camera])
 
   return { ref, onClickCapture }
 }
