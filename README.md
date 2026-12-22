@@ -36,8 +36,10 @@ hasil/QR (termasuk grace) dilindungi; setelah proses tersebut berakhir, timer
 video memperoleh lima menit baru. Video berhenti ketika tab disembunyikan,
 dan kembali ke tab memulai lima menit baru.
 
-Audio bawaan video dimatikan agar musik terpisah bisa mengiringinya. Video diputar dengan rasio
-utuh (`contain`), tanpa crop atau permintaan fullscreen browser. Jika media
+Saat layar tunggu muncul, musik dijeda dan audio bawaan video tetap mati.
+Lagu dilanjutkan dari posisi terakhir saat pengunjung membangunkan layar.
+Video diputar dengan rasio utuh (`contain`), tanpa crop atau permintaan
+fullscreen browser. Jika media
 gagal, autoplay ditolak, atau pemutaran menunggu lebih dari 12 detik, layar
 menampilkan gerbang/logo museum dan tetap dapat ditutup dengan satu sentuhan.
 Komputer kiosk tetap perlu diatur agar tidak tidur/mematikan layar otomatis;
@@ -59,22 +61,19 @@ hash agar cache browser tetap sesuai.
 ## Musik photobooth
 
 Berkas `public/assets/audio/soundtrack-photobooth-v1.mp3` diputar berulang oleh
-satu pemutar. Musik masuk dan mereda selama 0,6 detik, kecuali saat masuk
-kamera, ketika musik langsung berhenti. Beranda senyap sampai
-pengunjung memilih **Mulai Foto** atau **Lihat Galeri**. Musik berlanjut
-dari posisi terakhir supaya pengunjung berikutnya mendapat bagian lagu yang berbeda.
+satu pemutar. Beranda mencoba memutar musik langsung dengan volume yang naik
+bertahap selama 0,6 detik. Jika browser memblokir pemutaran otomatis, ketuk
+beranda sekali. Membuka atau menutup galeri tidak menjeda atau mengulang lagu.
+Musik langsung dijeda saat kamera atau layar tunggu muncul.
 
 | Layar | Volume aplikasi |
 | --- | --- |
-| Pilih tokoh, pilih tempat, cek foto, proses AI, hasil dan galeri | 0,20 |
+| Beranda, galeri, pilih tokoh, pilih tempat, cek foto, proses AI dan hasil | 0,20 |
 | Kamera dan hitung mundur | 0,00 (hanya bip dan klik) |
-| Video layar tunggu saat diputar | 0,12 |
-| Beranda, gambar pengganti video atau tab tersembunyi | Senyap |
+| Video layar tunggu, gambar pengganti video atau tab tersembunyi | Senyap |
 
 Sesuaikan speaker museum agar percakapan biasa tetap terdengar di depan kamera.
-Setelah membuka ulang browser, petugas bisa mengetuk **Lihat Galeri** lalu
-menutupnya untuk mengaktifkan audio sebelum video pertama. Jika browser menolak
-pemutaran atau perangkat tidak mendukung pengaturan volume, aplikasi tetap
+Jika browser menolak pemutaran atau perangkat tidak mendukung pengaturan volume, aplikasi tetap
 bisa dipakai tanpa musik. Pengaturan volume dan hash MP3 ada di `src/soundtrack.js`.
 
 ## Deploy Docker ke VPS 2 GB

@@ -6,13 +6,13 @@ const activityEvents = ['pointerdown', 'pointermove', 'pointerup', 'pointercance
 const wakeEvents = new Set(['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'keyup', 'wheel', 'click', 'contextmenu'])
 const WAKE_CLICK_GUARD_MS = 450
 
-export function useAttractScreen({ blocked, onEnter }) {
+export function useAttractScreen({ blocked, onEnter, onWake }) {
   const [active, setActive] = useState(false)
   const [waking, setWaking] = useState(false)
   const activeRef = useRef(false)
   const controllerRef = useRef(null)
-  const callbacks = useRef({ blocked, onEnter })
-  callbacks.current = { blocked, onEnter }
+  const callbacks = useRef({ blocked, onEnter, onWake })
+  callbacks.current = { blocked, onEnter, onWake }
 
   useEffect(() => {
     let wakeTimer
@@ -74,6 +74,8 @@ export function useAttractScreen({ blocked, onEnter }) {
         guarded = true
         setWaking(true)
       }
+      // Safari may grant audio playback on touchend or click after pointerup.
+      if (wakeEvents.has(event.type) && !event.type.endsWith('cancel')) callbacks.current.onWake(event)
       releaseGuard()
     }
     const visibilityChanged = () => {

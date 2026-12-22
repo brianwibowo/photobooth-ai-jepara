@@ -4,7 +4,7 @@ import { homeBackground } from './data.js'
 
 const PLAYBACK_WAIT_MS = 12000
 
-export function AttractScreen({ waking = false, onPlaybackChange }) {
+export function AttractScreen({ waking = false }) {
   const videoRef = useRef(null)
   const returnRef = useRef(null)
   const [fallback, setFallback] = useState(false)
@@ -40,12 +40,9 @@ export function AttractScreen({ waking = false, onPlaybackChange }) {
       lastProgressAt = Date.now()
       watchdog = window.setTimeout(checkProgress, PLAYBACK_WAIT_MS)
     }
-    const playing = () => { onPlaybackChange(true); window.clearTimeout(watchdog); watchdog = null; progress() }
-    const quiet = () => onPlaybackChange(false)
+    const playing = () => { window.clearTimeout(watchdog); watchdog = null; progress() }
     video.addEventListener('error', fail)
     video.addEventListener('playing', playing)
-    video.addEventListener('pause', quiet)
-    video.addEventListener('waiting', quiet)
     video.addEventListener('waiting', wait)
     video.addEventListener('stalled', wait)
     video.addEventListener('timeupdate', progress)
@@ -58,9 +55,6 @@ export function AttractScreen({ waking = false, onPlaybackChange }) {
       window.clearTimeout(watchdog)
       video.removeEventListener('error', fail)
       video.removeEventListener('playing', playing)
-      video.removeEventListener('pause', quiet)
-      video.removeEventListener('waiting', quiet)
-      quiet()
       video.removeEventListener('waiting', wait)
       video.removeEventListener('stalled', wait)
       video.removeEventListener('timeupdate', progress)
@@ -68,7 +62,7 @@ export function AttractScreen({ waking = false, onPlaybackChange }) {
       video.removeAttribute('src')
       video.load()
     }
-  }, [fallback, waking, onPlaybackChange])
+  }, [fallback, waking])
 
   // Keep this div/button mounted through the wake gesture. Later touchend and
   // pointerup events target the ORIGINAL element, even after the film stops.

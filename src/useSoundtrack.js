@@ -14,46 +14,54 @@ function play(audio, retry = false) {
   } catch { /* Audio is optional. */ }
 }
 
-export function useSoundtrack({ hydrated, screen, galleryOpen, filmPlaying }) {
-  const ref = useRef(null)
-  const camera = screen === 'camera'
-  const volume = camera ? SOUNDTRACK.camera
-    : filmPlaying ? SOUNDTRACK.film
-    : screen === 'home' && !galleryOpen ? 0
-    : SOUNDTRACK.session
+function silence(audio) {
+  if (!audio) return
+  audio.pause()
+  try { audio.volume = 0 } catch { /* Hardware-only volume. Playback is paused. */ }
+}
 
-  // Start synchronously inside the visitor's click for browsers that require it.
-  function onClickCapture(event) {
-    if (volume) play(ref.current)
-    else if (event.target.closest('.home-actions button')) play(ref.current, true)
+export function useSoundtrack({ hydrated, screen }) {
+  const ref = useRef(null)
+  const waitingForVisitor = useRef(false)
+  const volume = screen === 'camera' ? SOUNDTRACK.camera : SOUNDTRACK.session
+
+  // Pause before the film starts, including buffering and the static fallback.
+  // Switching tabs can dismiss the film, but must not count as a visitor.
+  function pauseForIdle() {
+    waitingForVisitor.current = true
+    silence(ref.current)
+  }
+
+  // Run inside the original gesture, including a tap consumed by the wake shield.
+  function resume(event) {
+    if (!volume || document.hidden) return
+    waitingForVisitor.current = false
+    const retry = event.type === 'click' && event.target.closest?.('.home-actions button')
+    play(ref.current, retry)
   }
 
   useEffect(() => {
     const audio = ref.current
     if (!hydrated || !audio) return
     // Do not let the usual fade overlap even the first countdown cue.
-    if (camera && !volume) {
-      audio.pause()
-      try { audio.volume = 0 } catch { /* Hardware-only volume. Playback is paused. */ }
-      return
-    }
+    if (!volume) return silence(audio)
     let frame
     const stop = () => {
       cancelAnimationFrame(frame)
-      audio.pause()
+      silence(audio)
     }
     const sync = () => {
-      if (document.hidden) return stop()
-      if (volume) play(audio, filmPlaying)
+      if (document.hidden || waitingForVisitor.current) return stop()
+      play(audio)
       if (audio.paused) return
       cancelAnimationFrame(frame)
       const from = audio.volume
       const start = performance.now()
       const fade = () => {
+        if (audio.paused || waitingForVisitor.current) return
         const progress = Math.min(1, (performance.now() - start) / FADE_MS)
         audio.volume = from + (volume - from) * progress
         if (progress < 1) frame = requestAnimationFrame(fade)
-        else if (!volume) audio.pause()
       }
       frame = requestAnimationFrame(fade)
     }
@@ -69,7 +77,7 @@ export function useSoundtrack({ hydrated, screen, galleryOpen, filmPlaying }) {
       window.removeEventListener('pagehide', stop)
       window.removeEventListener('pageshow', sync)
     }
-  }, [hydrated, volume, filmPlaying, camera])
+  }, [hydrated, volume])
 
-  return { ref, onClickCapture }
+  return { ref, pauseForIdle, resume }
 }

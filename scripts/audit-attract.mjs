@@ -83,7 +83,15 @@ async function createContext({ width = 1920, height = 1080, touch = false, video
       window.__auditCameraStream = stream
       return stream
     }
-    if (blockedAudio) {
+    if (blockedAudio === 'until-gesture') {
+      const play = HTMLAudioElement.prototype.play
+      HTMLAudioElement.prototype.play = function () {
+        if (!window.event?.isTrusted || !['click', 'pointerup', 'touchend', 'keydown', 'keyup'].includes(window.event.type)) {
+          return Promise.reject(new DOMException('User interaction required', 'NotAllowedError'))
+        }
+        return play.call(this)
+      }
+    } else if (blockedAudio) {
       HTMLAudioElement.prototype.play = () => Promise.reject(new DOMException('Audio blocked', 'NotAllowedError'))
     }
     if (blockedPlay) {
@@ -230,19 +238,27 @@ try {
   browser = await chromium.launch({
     ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}),
     headless: true,
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
   })
 
   await scenario('soundtrack follows gallery, session, camera, privacy reset, idle film and wake', {}, async ({ page, advance }) => {
     const track = page.locator('audio')
-    assert.ok(await track.evaluate((a) => a.paused && a.preload === 'none' && a.readyState === 0))
+    await checkAudio(page, advance, 0.2)
+    await track.evaluate((a) => {
+      a.currentTime = 15
+      a.addEventListener('pause', () => { window.__galleryPaused = true }, { once: true })
+    })
+    await page.locator('.home-gallery').click()
+    await page.getByRole('button', { name: 'Tutup galeri', exact: true }).click()
+    await page.locator('.gallery-modal').waitFor({ state: 'detached' })
+    await checkAudio(page, advance, 0.2)
     await page.locator('.home-gallery').click()
     await page.locator('.gallery-modal').waitFor()
     await checkAudio(page, advance, 0.2)
-    await track.evaluate((a) => { a.currentTime = 15 })
     await advance(45000)
     await page.locator('.gallery-modal').waitFor({ state: 'detached' })
-    await checkAudio(page, advance, 0)
+    await checkAudio(page, advance, 0.2)
+    assert.ok(await track.evaluate((a) => !window.__galleryPaused && a.currentTime >= 15), 'Neither gallery close should stop or restart music')
     await camera(page)
     await checkAudio(page, advance, 0)
     assert.ok(await track.evaluate((a) => a.currentTime >= 15), 'Resume instead of repeating the intro')
@@ -258,14 +274,39 @@ try {
     await checkAudio(page, advance, 0)
     await advance(120000)
     await page.locator('.home').waitFor()
-    await checkAudio(page, advance, 0)
+    await checkAudio(page, advance, 0.2)
     await advance(180000)
     await overlay(page).waitFor()
-    await checkAudio(page, advance, 0.12)
-    assert.ok(await overlay(page).locator('video').evaluate((v) => v.muted && !v.paused))
+    await waitUntil(() => overlay(page).locator('video').evaluate((v) => v.muted && !v.paused && v.currentTime > 0), 'Muted film did not start')
+    await checkAudio(page, advance, 0)
+    const position = await track.evaluate((a) => a.currentTime)
+    await advance(ATTRACT_IDLE_MS)
+    await checkAudio(page, advance, 0)
+    assert.equal(await track.evaluate((a) => a.currentTime), position)
     await page.mouse.click(50, 50)
     await overlay(page).waitFor({ state: 'detached' })
+    await checkAudio(page, advance, 0.2)
+    assert.ok(await track.evaluate((a) => a.currentTime) >= position, 'Wake should resume the paused track')
+  })
+
+  await scenario('soundtrack starts on a plain home tap when autoplay is blocked', { blockedAudio: 'until-gesture', touch: true }, async ({ page, advance }) => {
+    assert.ok(await page.locator('audio').evaluate((a) => a.paused))
+    await page.locator('.home-museum-art').tap()
+    await checkAudio(page, advance, 0.2)
+    await page.locator('.home').waitFor()
+    await absent(page)
+  })
+
+  await scenario('soundtrack unlocks on the first wake tap without pressing a home button', { blockedAudio: 'until-gesture', touch: true }, async ({ page, advance }) => {
+    const button = await page.locator('.home-start').boundingBox()
+    await advance(ATTRACT_IDLE_MS)
+    await overlay(page).waitFor()
     await checkAudio(page, advance, 0)
+    await page.touchscreen.tap(button.x + 30, button.y + 20)
+    await overlay(page).waitFor({ state: 'detached' })
+    await checkAudio(page, advance, 0.2)
+    await page.locator('.home').waitFor()
+    assert.equal(await page.locator('.character-screen').count(), 0)
   })
 
   await scenario('camera plays one cue per digit and one click per valid shot, including retakes', {}, async ({ page, advance }) => {
@@ -361,7 +402,7 @@ try {
     assert.ok(await page.locator('audio').evaluate((a) => a.paused))
   })
 
-  await scenario('a missing soundtrack does not block navigation or retry on every tap', {}, async ({ page, advance }) => {
+  await scenario('a missing soundtrack does not block navigation or retry on every tap', { blockedAudio: 'until-gesture' }, async ({ page, advance }) => {
     let attempts = 0
     await page.route('**/assets/audio/*.mp3', (route) => {
       attempts++
@@ -927,6 +968,7 @@ try {
     })
     await advance(ATTRACT_IDLE_MS - 1)
     await absent(page)
+    assert.ok(await page.locator('audio').evaluate((a) => a.paused), 'Tab return alone must not wake idle music')
     await advance(1)
     await overlay(page).waitFor()
   })
@@ -953,10 +995,12 @@ try {
       await overlay(page).waitFor()
       await waitUntil(() => overlay(page).locator('video').count().then((count) => count === 0), `${failure.name} did not show a static fallback`)
       assert.ok((await overlay(page).textContent()).includes('Sentuh layar untuk mulai foto'))
+      await checkAudio(page, advance, 0)
       await record(failure.videoFailure ? 'missing-video-fallback' : 'autoplay-blocked-fallback')
       await page.mouse.click(100, 100)
       await overlay(page).waitFor({ state: 'detached' })
       await page.locator('.home').waitFor()
+      await checkAudio(page, advance, 0.2)
     })
   }
 
