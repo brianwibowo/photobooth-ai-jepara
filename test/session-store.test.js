@@ -15,6 +15,14 @@ test('existing sessions without a background style restore as vintage', () => {
   assert.equal(restored.sceneId, 'keluarga')
   assert.equal(restored.people, 3)
 })
+test('a recovery screen cannot restore a visitor after its idle deadline, unlike a healthy job', () => {
+  const job = { screen: 'generating', requestId: crypto.randomUUID() }
+  assert.ok(parseSnapshot(saved(job), current + IDLE_MS))
+  const recovery = saved({ ...job, recovery: true })
+  assert.equal(parseSnapshot(recovery, current + IDLE_MS - 1).requestId, job.requestId)
+  assert.equal(parseSnapshot(recovery, current + IDLE_MS), null)
+  assert.equal(parseSnapshot(saved({ ...job, recovery: true, idleExpiresAt: null }), current), null)
+})
 test('both background styles survive session restoration with optional and manual visitor counts', () => {
   for (const backgroundStyle of ['vintage', 'warna']) {
     for (const people of [null, 1, 2, 3, 4]) {

@@ -132,7 +132,20 @@ function getOutputImage(payload) {
   return null
 }
 
-async function getOpenRouterImage(payload, fetchImpl) {
+// A lost reply may still mean that a paid image was created. In that case
+// don't start another generator automatically, even if a backup is configured.
+function uncertainGeneration(error) {
+  return ['AbortError', 'TimeoutError', 'TypeError'].includes(error?.name)
+    || ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'OPENROUTER_NO_IMAGE', 'GEMINI_NO_IMAGE'].includes(error?.code)
+    || /^(OPENROUTER|GEMINI)_HTTP_(408|5\d\d)$/.test(error?.code)
+}
+
+async function getOpenRouterImage(payload, fetchImpl, signal) {
+  const download = async (url) => {
+    const response = await fetchImpl(url, { signal })
+    if (!response.ok) throw Object.assign(new Error('Image download failed'), { code: 'OPENROUTER_NO_IMAGE' })
+    return Buffer.from(await response.arrayBuffer())
+  }
   const choice = payload?.choices?.[0]
   const images = choice?.message?.images || []
   for (const img of images) {
@@ -141,8 +154,7 @@ async function getOpenRouterImage(payload, fetchImpl) {
       const base64Data = url.split(',')[1]
       if (base64Data) return Buffer.from(base64Data, 'base64')
     } else if (url.startsWith('http')) {
-      const res = await fetchImpl(url)
-      return Buffer.from(await res.arrayBuffer())
+      return download(url)
     }
   }
   const messageContent = choice?.message?.content
@@ -154,8 +166,7 @@ async function getOpenRouterImage(payload, fetchImpl) {
           const base64Data = url.split(',')[1]
           if (base64Data) return Buffer.from(base64Data, 'base64')
         } else if (url.startsWith('http')) {
-          const res = await fetchImpl(url)
-          return Buffer.from(await res.arrayBuffer())
+          return download(url)
         }
       }
       if (part?.type === 'image' && (part?.data || part?.source?.data)) {
@@ -167,8 +178,7 @@ async function getOpenRouterImage(payload, fetchImpl) {
     for (const item of payload.data) {
       if (item?.b64_json) return Buffer.from(item.b64_json, 'base64')
       if (item?.url) {
-        const res = await fetchImpl(item.url)
-        return Buffer.from(await res.arrayBuffer())
+        return download(item.url)
       }
     }
   }
@@ -177,8 +187,7 @@ async function getOpenRouterImage(payload, fetchImpl) {
     if (dataMatch?.[1]) return Buffer.from(dataMatch[1], 'base64')
     const urlMatch = messageContent.match(/https?:\/\/[^\s"')]+\.(?:png|jpe?g|webp)/i)
     if (urlMatch?.[0]) {
-      const res = await fetchImpl(urlMatch[0])
-      return Buffer.from(await res.arrayBuffer())
+      return download(urlMatch[0])
     }
   }
   return null
@@ -367,6 +376,7 @@ export function createApp(options = {}) {
       configuredModel.includes('dall-e') ||
       process.env.OPENROUTER_ENDPOINT === 'images'
 
+    const signal = AbortSignal.timeout(timeoutMs)
     let response
     if (isImagesEndpoint) {
       console.log(`Generating image using OpenRouter /api/v1/images (${configuredModel})...`)
@@ -389,7 +399,7 @@ export function createApp(options = {}) {
           background: 'opaque',
           n: 1
         }),
-        signal: AbortSignal.timeout(timeoutMs)
+        signal
       })
     } else {
       const contentParts = [
@@ -414,7 +424,7 @@ export function createApp(options = {}) {
           image_config: { aspect_ratio: scene.outputAspectRatio },
           messages: [{ role: 'user', content: contentParts }]
         }),
-        signal: AbortSignal.timeout(timeoutMs)
+        signal
       })
     }
 
@@ -439,7 +449,7 @@ export function createApp(options = {}) {
       })
     }
 
-    const imageBuffer = await getOpenRouterImage(payload, fetchImpl)
+    const imageBuffer = await getOpenRouterImage(payload, fetchImpl, signal)
     if (!imageBuffer) throw Object.assign(new Error('OpenRouter tidak mengembalikan gambar valid'), { code: 'OPENROUTER_NO_IMAGE' })
     return imageBuffer
   }
@@ -657,7 +667,7 @@ export function createApp(options = {}) {
             provider = 'openrouter'
           } catch (orErr) {
             console.warn('OpenRouter generation failed:', orErr?.code || orErr?.message)
-            if (process.env.GEMINI_API_KEY) {
+            if (process.env.GEMINI_API_KEY && !uncertainGeneration(orErr)) {
               console.log('Falling back to Google Gemini direct...')
               castPlan = await validateCast.preflight?.({ provider: 'gemini' })
               output = await (options.generateWithGemini || generateWithGemini)({ photoBuffer: req.file.buffer, sceneId, characterId, backgroundStyle, people, guests: guestList, references })
@@ -673,6 +683,12 @@ export function createApp(options = {}) {
         }
       } catch (error) {
         console.error('AI generation failed', error?.code || 'UNKNOWN', error?.message)
+        if (generationAttempted && uncertainGeneration(error)) {
+          return reply(502, {
+            error: 'Layanan AI belum mengonfirmasi hasil foto. Tidak ada proses kedua yang dimulai otomatis.',
+            code: 'GENERATION_UNCONFIRMED', retryable: false,
+          })
+        }
         if (error?.code === 'OUTPUT_VALIDATION_UNAVAILABLE') {
           console.warn('Cast validation preflight failed:', error.validationDetails || { reason: 'unknown' })
           return reply(502, { error: `Layanan pemeriksa hasil belum siap. ${generationAttempted ? 'Proses foto belum dapat dilanjutkan.' : 'Proses AI belum dimulai.'} Silakan hubungi petugas.`, code: 'OUTPUT_VALIDATION_UNAVAILABLE', retryable: true })

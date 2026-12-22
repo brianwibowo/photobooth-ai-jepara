@@ -152,6 +152,46 @@ test('admin export requires a valid token and malformed Unicode tokens return 40
   assert.match(response.headers.get('content-type'), /text\/csv/)
 })
 
+test('simultaneous uploads share one generation and its receipt cannot be reused for another photo', async (t) => {
+  const f = await fixture(t)
+  const id = crypto.randomUUID()
+  const headers = { 'x-generation-id': id }
+  const submit = () => f.post(1, {}, { headers })
+  const responses = await Promise.all([submit(), submit(), submit(), submit()])
+  const completed = responses.find((response) => response.status === 200)
+  assert.ok(completed, 'One upload must finish the generation')
+  const result = await completed.json()
+  for (const response of responses) {
+    if (response === completed) continue
+    // A concurrent upload can arrive either before or just after commit.
+    if (response.status === 202) assert.deepEqual(await response.json(), { status: 'running', requestId: id })
+    else {
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), result)
+    }
+  }
+
+  const otherPhoto = await sharp(f.image).negate().jpeg().toBuffer()
+  const conflict = await f.post(1, { bytes: otherPhoto }, { headers })
+  assert.equal(conflict.status, 409)
+  assert.equal((await conflict.json()).code, 'GENERATION_CONFLICT')
+  const replay = await submit()
+  assert.equal(replay.status, 200)
+  assert.deepEqual(await replay.json(), result)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM results').get().n, 1)
+
+  // The same photo bytes and choices are allowed in an independent session.
+  const next = await f.post(1, {}, { headers: { 'x-generation-id': crypto.randomUUID() } })
+  assert.equal(next.status, 200)
+  const nextResult = await next.json()
+  assert.notEqual(nextResult.id, result.id)
+  assert.notEqual(nextResult.qrUrl, result.qrUrl)
+  assert.deepEqual(await (await submit()).json(), result)
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM results').get().n, 2)
+})
+
 test('refresh recovery and concurrent retries of the same request invoke the provider only once', async (t) => {
   let release, started
   const ready = new Promise((resolve) => { started = resolve })

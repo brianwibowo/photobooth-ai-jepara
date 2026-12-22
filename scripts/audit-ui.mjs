@@ -81,7 +81,7 @@ async function context(width = 1366, height = 768, media = 'ready') {
   await page.clock.install({ time: current })
   await page.clock.pauseAt(current + 1000); current += 1000
   await page.goto(base)
-  await page.getByRole('button', { name: 'Mulai berfoto' }).waitFor()
+  await page.getByRole('button', { name: 'Mulai Foto', exact: true }).waitFor()
   const advance = async (ms) => { current += ms; await page.clock.runFor(ms) }
   const reload = async (selector) => { await page.reload(); await page.locator(selector).waitFor() }
   const record = async (name) => {
@@ -96,10 +96,10 @@ async function context(width = 1366, height = 768, media = 'ready') {
     screenshots.push(filename)
   }
   const camera = async () => {
-    await page.getByRole('button', { name: 'Mulai berfoto' }).click()
+    await page.getByRole('button', { name: 'Mulai Foto', exact: true }).click()
     await page.locator('.character-card').nth(6).click()
     await page.getByRole('button', { name: 'Pilih tempat' }).click()
-    await page.locator('.scene-card').nth(1).click()
+    await page.locator('.scene-card').first().click()
     await page.getByRole('button', { name: 'Lanjut ke foto' }).click()
   }
   const capture = async (n) => {
@@ -132,14 +132,14 @@ try {
     group = n; hold = true; fail = false
     try {
       await check(`refresh/group-${n}/${width}x${height}`, async () => {
-        await p.getByRole('button', { name: 'Mulai berfoto' }).click()
+        await p.getByRole('button', { name: 'Mulai Foto', exact: true }).click()
         await f.reload('.character-screen')
         assert.equal(await p.locator('.character-card[aria-pressed=true]').count(), 0)
         assert.equal(await p.getByRole('button', { name: 'Pilih tempat' }).isDisabled(), true)
         await p.locator('.character-card').nth(6).click(); await f.reload('.character-screen')
         assert.equal(await p.locator('.character-card[aria-pressed=true]').count(), 1)
         await p.getByRole('button', { name: 'Pilih tempat' }).click()
-        await p.locator('.scene-card').nth(1).click(); await f.reload('.scene-screen')
+        await p.locator('.scene-card').first().click(); await f.reload('.scene-screen')
         assert.equal(await p.locator('.scene-card[aria-pressed=true]').count(), 1)
         await p.getByRole('button', { name: 'Lanjut ke foto' }).click()
         await p.getByRole('button', { name: `${n} pengunjung`, exact: true }).click()
@@ -200,7 +200,7 @@ try {
         assert.equal(Date.parse(extended), current + 15000)
         await f.reload('.result')
         assert.equal(await p.evaluate((key) => JSON.parse(sessionStorage.getItem(key)).result.downloadExpiresAt, SESSION_KEY), extended)
-        await f.advance(15250); await p.getByRole('button', { name: 'Mulai berfoto' }).waitFor()
+        await f.advance(15250); await p.getByRole('button', { name: 'Mulai Foto', exact: true }).waitFor()
         assert.equal(await p.getByRole('alertdialog').count(), 0)
         assert.equal((await p.request.post(base + result.session.extendEndpoint)).status(), 410)
         await f.reload('.home'); assert.equal(await p.evaluate((key) => sessionStorage.getItem(key), SESSION_KEY), null)
@@ -220,7 +220,7 @@ try {
     try {
       await check('result/selected-museum-long-figure-name-and-unique-download', async () => {
         group = 1; hold = false; fail = false
-        await p.getByRole('button', { name: 'Mulai berfoto' }).click()
+        await p.getByRole('button', { name: 'Mulai Foto', exact: true }).click()
         await p.locator('.character-card').nth(1).click()
         await p.getByRole('button', { name: 'Pilih tempat' }).click()
         await p.locator('.scene-card').nth(0).click()
@@ -230,7 +230,7 @@ try {
         await p.locator('.result').waitFor()
         await f.reload('.result')
         assert.equal(await p.locator('.result-caption strong').textContent(), 'Bersama R.M.A.A. Djojo Adhiningrat')
-        assert.equal(await p.locator('.result-caption small').textContent(), 'Di Gerbang Museum · Museum R.A. Kartini Rembang')
+        assert.equal(await p.locator('.result-caption small').textContent(), 'Berbincang di Ruang Keluarga · Ruang keluarga museum')
         const filename = await p.locator('.download-button').getAttribute('download')
         const downloading = p.waitForEvent('download')
         await p.locator('.download-button').click()
@@ -251,7 +251,7 @@ try {
         if (media === 'unanswered') await f.advance(8100)
         await f.page.getByRole('alert').waitFor()
         assert.equal(await f.page.getByRole('button', { name: /^Ambil foto/ }).isDisabled(), true)
-        await f.page.getByRole('button', { name: 'Kembali' }).click(); await f.reload('.character-screen')
+        await f.page.getByRole('button', { name: 'Kembali' }).click(); await f.reload('.scene-screen')
       })
     } finally { await f.ctx.close() }
   }
@@ -282,7 +282,7 @@ try {
         await f.page.getByRole('button', { name: 'Buat foto kenangan' }).click()
         await f.page.getByRole('alert').waitFor(); assert.equal(await f.page.locator('.confirm-screen').count(), 1)
         await f.reload('.confirm-screen'); fail = false
-        await f.page.getByRole('button', { name: 'Buat foto kenangan' }).click(); await f.page.locator('.result').waitFor()
+        await f.page.getByRole('button', { name: 'Coba lagi', exact: true }).click(); await f.page.locator('.result').waitFor()
       })
     } finally { fail = false; await f.ctx.close() }
   }

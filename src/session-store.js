@@ -15,7 +15,8 @@ export function parseSnapshot(raw, current = Date.now()) {
     if (saved.people !== null && (!Number.isInteger(saved.people) || saved.people < 1 || saved.people > MAX_VISITORS)) return null
     if (saved.sceneId !== null && !sceneCatalog.some((scene) => scene.id === saved.sceneId)) return null
     if (saved.characterId !== null && !characters.some((character) => character.id === saved.characterId)) return null
-    if (saved.screen !== 'home' && saved.screen !== 'result' && saved.screen !== 'generating' && (!Number.isFinite(saved.idleExpiresAt) || saved.idleExpiresAt <= current)) return null
+    const protectedScreen = saved.screen === 'home' || saved.screen === 'result' || (saved.screen === 'generating' && !saved.recovery)
+    if (!protectedScreen && (!Number.isFinite(saved.idleExpiresAt) || saved.idleExpiresAt <= current)) return null
     if (saved.requestId && !/^[A-Za-z0-9_-]{20,80}$/.test(saved.requestId)) return null
     if (saved.screen === 'result' && (!saved.result || !/^\/api\/download\/[A-Za-z0-9_-]+$/.test(saved.result.imageUrl))) return null
     return { ...saved, backgroundStyle }

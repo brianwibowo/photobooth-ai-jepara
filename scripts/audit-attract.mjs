@@ -1,4 +1,4 @@
-// Browser regression audit for the museum's five-minute attract video.
+// Browser regression audit for the museum's attract screen, audio and photo recovery.
 // Uses a temporary DB, synthetic provider output, and a fake camera. No paid
 // generation, cast-validation request, real email, or visitor image is used.
 import assert from 'node:assert/strict'
@@ -27,7 +27,7 @@ let failGeneration = false
 let releaseGeneration
 const calls = []
 const generate = async (args) => {
-  calls.push({ characterId: args.characterId, sceneId: args.sceneId, backgroundStyle: args.backgroundStyle })
+  calls.push({ characterId: args.characterId, sceneId: args.sceneId, backgroundStyle: args.backgroundStyle, photo: args.photoBuffer })
   if (holdGeneration) await new Promise((resolve) => { releaseGeneration = resolve })
   if (failGeneration) throw Object.assign(new Error('AI simulasi gagal.'), { code: 'AUDIT_PROVIDER_FAILURE' })
   return generated
@@ -156,6 +156,43 @@ async function camera(page) {
   await page.locator('.camera-screen').waitFor()
   await waitUntil(() => page.locator('.camera-stage video').evaluate((video) => video.videoWidth > 0), 'The fake camera did not start')
 }
+
+async function capture(page) {
+  await camera(page)
+  await page.locator('.capture-button').click()
+  current += 7100
+  await page.clock.runFor(7100)
+  await page.locator('.confirm-screen').waitFor()
+}
+
+async function recoveryPhoto(page) {
+  await capture(page)
+  assert.equal(await page.locator('a[download]').count(), 0, 'No download prompt during normal confirmation')
+  const bytes = await page.locator('.photo-preview img').evaluate(async (image) => {
+    const response = await fetch(image.src)
+    return Array.from(new Uint8Array(await response.arrayBuffer()))
+  })
+  const original = Buffer.from(bytes)
+  assert.equal((await sharp(original).metadata()).format, 'jpeg')
+  const posts = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url() === base + '/api/generate') posts.push(request.headers()['x-generation-id'])
+  })
+  return { original, posts }
+}
+
+async function checkOriginalDownload(page, original) {
+  const link = page.getByRole('link', { name: /Simpan foto asli/i })
+  assert.match(await link.getAttribute('href'), /^blob:/)
+  const [download] = await Promise.all([page.waitForEvent('download'), link.click()])
+  assert.match(download.suggestedFilename(), /\.jpg$/i)
+  assert.ok((await fs.readFile(await download.path())).equals(original), 'Download must exactly match the camera JPEG')
+  await download.delete()
+}
+
+const submit = (page) => page.getByRole('button', { name: /^Buat foto kenangan/ }).click()
+const retry = (page) => page.getByRole('button', { name: /^Coba lagi/i })
+const disconnect = (route) => route.abort('internetdisconnected')
 
 async function checkAudio(page, advance, level) {
   const track = page.locator('audio')
@@ -311,11 +348,7 @@ try {
 
   await scenario('camera still captures when Web Audio is unavailable', {}, async ({ page }) => {
     await page.evaluate(() => { window.AudioContext = undefined })
-    await camera(page)
-    await page.locator('.capture-button').click()
-    current += 7100
-    await page.clock.runFor(7100)
-    await page.locator('.confirm-screen').waitFor()
+    await capture(page)
   })
 
   await scenario('soundtrack refusal leaves camera and idle film usable', { blockedAudio: true }, async ({ page, advance }) => {
@@ -513,14 +546,10 @@ try {
 
   await scenario('generation and active result QR are protected and return starts a fresh idle window', {}, async ({ page, advance }) => {
     const readCues = await watchCameraSounds(page)
-    await camera(page)
-    await page.getByRole('button', { name: /^Ambil foto/ }).click()
-    current += 7100
-    await page.clock.runFor(7100)
-    await page.locator('.confirm-screen').waitFor()
+    await capture(page)
     holdGeneration = true
     const before = calls.length
-    await page.getByRole('button', { name: /^Buat foto kenangan/ }).click()
+    await submit(page)
     await page.locator('.generating').waitFor()
     await waitUntil(() => Promise.resolve(calls.length === before + 1), 'The fake generation did not start')
     await checkAudio(page, advance, 0.2)
@@ -547,15 +576,11 @@ try {
   })
 
   await scenario('generation failure returns to a usable confirmation and rearms the idle deadline', {}, async ({ page, advance }) => {
-    await camera(page)
-    await page.getByRole('button', { name: /^Ambil foto/ }).click()
-    current += 7100
-    await page.clock.runFor(7100)
-    await page.locator('.confirm-screen').waitFor()
+    await capture(page)
     holdGeneration = true
     failGeneration = true
     const before = calls.length
-    await page.getByRole('button', { name: /^Buat foto kenangan/ }).click()
+    await submit(page)
     await page.locator('.generating').waitFor()
     await waitUntil(() => Promise.resolve(calls.length > before), 'The held generation did not start')
     await advance(ATTRACT_IDLE_MS * 2)
@@ -571,6 +596,318 @@ try {
     await advance(1)
     await overlay(page).waitFor()
   })
+
+  await scenario('recovery after a failed retake write never restores the earlier JPEG', {}, async ({ page }) => {
+    await capture(page)
+    assert.equal((await session(page)).photoCached, true)
+    await page.getByRole('button', { name: /Ambil ulang/ }).click()
+    await waitUntil(() => page.locator('.camera-stage video').evaluate((v) => v.videoWidth > 0), 'Camera did not restart')
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('Storage unavailable', 'SecurityError') } })
+    })
+    await page.locator('.capture-button').click()
+    current += 7100
+    await page.clock.runFor(7100)
+    await page.locator('.confirm-screen').waitFor()
+    assert.equal((await session(page)).photoCached, false)
+    await page.reload()
+    await page.locator('.camera-screen').waitFor()
+    await page.getByRole('alert').waitFor()
+    assert.equal(await page.locator('img[src^="blob:"], a[download]').count(), 0)
+  })
+
+  await scenario('recovery of a slow job can check status and finish without resubmitting', {}, async ({ page, advance }) => {
+    const { posts, original } = await recoveryPhoto(page)
+    const before = calls.length
+    holdGeneration = true
+    await submit(page)
+    await waitUntil(() => Promise.resolve(calls.length > before), 'Provider did not start')
+    const id = (await session(page)).requestId
+    await advance(361000)
+    const status = page.getByRole('button', { name: 'Periksa status' })
+    await status.waitFor()
+    await page.reload()
+    await status.waitFor()
+    await status.click()
+    await checkOriginalDownload(page, original)
+    assert.deepEqual(posts, [id])
+    assert.equal(calls.length, before + 1)
+    await page.getByRole('button', { name: 'Selesai' }).click()
+    await page.locator('.home').waitFor()
+    releaseGeneration()
+    releaseGeneration = undefined
+    await waitUntil(() => Promise.resolve(instance.db.prepare('SELECT status FROM generation_jobs WHERE id = ?').get(id)?.status === 'complete'), 'Previous job did not finish')
+    assert.equal(await session(page), null)
+  })
+
+  await scenario('recovery isolates consecutive visitors choosing the same scene and character', {}, async ({ page }) => {
+    const before = calls.length
+    const { posts } = await recoveryPhoto(page)
+    await submit(page)
+    await page.locator('.result').waitFor()
+    const first = await session(page)
+    await page.getByRole('button', { name: /Mulai sesi baru/ }).click()
+    await page.locator('.home').waitFor()
+    await capture(page)
+    await submit(page)
+    await page.locator('.result').waitFor()
+    const second = await session(page)
+    assert.equal(first.characterId, second.characterId)
+    assert.equal(first.sceneId, second.sceneId)
+    assert.equal(first.backgroundStyle, second.backgroundStyle)
+    assert.notEqual(first.id, second.id)
+    assert.notEqual(first.requestId, second.requestId)
+    assert.deepEqual(posts, [first.requestId, second.requestId])
+    assert.notEqual(first.result.imageUrl, second.result.imageUrl)
+    assert.notEqual(first.result.qrUrl, second.result.qrUrl)
+    assert.equal(calls.length, before + 2)
+  })
+
+  await scenario('recovery ignores a late POST reply after Selesai and a new visitor', {}, async ({ page, advance }) => {
+    const before = calls.length
+    const { posts } = await recoveryPhoto(page)
+    // Delay delivery after the server has finished, even if the kiosk aborts fetch.
+    await page.evaluate(() => {
+      const send = window.fetch
+      window.fetch = async (url, options) => {
+        if (url !== '/api/generate') return send(url, options)
+        window.fetch = send
+        const response = await send(url, options)
+        const data = await response.json()
+        return new Promise((resolve) => {
+          window.__releaseReply = () => {
+            resolve(Response.json(data, { status: response.status }))
+            return data.imageUrl
+          }
+        })
+      }
+    })
+    await page.route('**/api/generations/**', disconnect)
+    await submit(page)
+    await waitUntil(() => page.evaluate(() => Boolean(window.__releaseReply)), 'First result was not ready')
+    await advance(1100)
+    await page.locator('.generation-recovery').getByRole('button', { name: 'Selesai' }).click()
+    await page.locator('.home').waitFor()
+    await page.unroute('**/api/generations/**')
+    await capture(page)
+    const visitor = await session(page)
+    const previous = await page.evaluate(() => window.__releaseReply())
+    assert.ok(previous)
+    await advance(500)
+    assert.equal(await page.locator('.result, .generation-recovery').count(), 0)
+    assert.equal((await session(page)).id, visitor.id)
+    await submit(page)
+    await page.locator('.result').waitFor()
+    assert.notEqual((await session(page)).result.imageUrl, previous)
+    assert.equal(new Set(posts).size, 2)
+    assert.equal(calls.length, before + 2)
+  })
+
+  await scenario('recovery of an expired result allows original download and finish only', {}, async ({ page, advance }) => {
+    const before = calls.length
+    const { original, posts } = await recoveryPhoto(page)
+    await page.route('**/api/generate', async (route) => {
+      await route.fetch()
+      await route.abort('connectionreset')
+    })
+    await page.route('**/api/generations/**', (route) => route.fulfill({ status: 410, json: { code: 'RESULT_EXPIRED' } }))
+    await submit(page)
+    await page.locator('.generation-recovery').waitFor()
+    await advance(1100)
+    await page.getByRole('heading', { name: /Waktu QR sudah habis/i }).waitFor()
+    assert.equal(await retry(page).count(), 0)
+    await checkOriginalDownload(page, original)
+    await page.getByRole('button', { name: 'Selesai' }).click()
+    await page.locator('.home').waitFor()
+    assert.equal(posts.length, 1)
+    assert.equal(calls.length, before + 1)
+  })
+
+  await scenario('recovery before upload keeps the original offline and retries one ID after reload', { width: 1366, height: 768 }, async ({ context, page }) => {
+    const { original, posts } = await recoveryPhoto(page)
+    const before = calls.length
+    await page.route('**/api/generate', disconnect, { times: 1 })
+    await submit(page)
+    await page.locator('.generation-recovery').waitFor()
+    const id = (await session(page)).requestId
+    assert.ok(id)
+    assert.deepEqual(posts, [id])
+    await context.setOffline(true)
+    for (const [width, height] of [[1366, 768], [1080, 1920], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)
+      assert.ok(fits, 'Recovery controls must fit ' + width + 'x' + height)
+      const file = width + '-' + height + '-recovery.png'
+      await page.screenshot({ path: path.join(output, file) })
+      screenshots.push(file)
+    }
+    await page.setViewportSize({ width: 1366, height: 768 })
+    await checkOriginalDownload(page, original)
+    await context.setOffline(false)
+    await page.reload()
+    await page.locator('.generation-recovery').waitFor()
+    assert.equal((await session(page)).requestId, id)
+    assert.equal(calls.length, before)
+    assert.deepEqual(posts, [id], 'Reconnection and reload must not submit the photo')
+    await retry(page).dblclick()
+    await page.locator('.result').waitFor()
+    assert.deepEqual(posts, [id, id], 'A double tap retries the missing upload only once')
+    assert.equal(calls.length, before + 1)
+    assert.ok(calls.at(-1).photo.equals(original), 'Retry uses the original image from the same tab')
+  })
+
+  await scenario('recovery does not treat a proxy 404 as evidence that an upload is missing', {}, async ({ page, advance }) => {
+    const { posts } = await recoveryPhoto(page)
+    const before = calls.length
+    await page.route('**/api/generate', disconnect)
+    await page.route('**/api/generations/**', (route) => route.fulfill({ status: 404, contentType: 'text/html', body: 'Proxy unavailable' }))
+    await submit(page)
+    await page.locator('.generation-recovery').waitFor()
+    const id = (await session(page)).requestId
+    const [response] = await Promise.all([page.waitForResponse(base + '/api/generations/' + id), retry(page).click()])
+    assert.equal(response.status(), 404)
+    await response.finished()
+    await advance(3000)
+    await page.locator('.generation-recovery').waitFor()
+    assert.deepEqual(posts, [id], 'A retry needs an explicit GENERATION_NOT_FOUND from the application')
+    assert.equal((await session(page)).requestId, id)
+    assert.equal(calls.length, before)
+  })
+
+  await scenario('recovery after ten seconds of stalled upload only resends on explicit action', {}, async ({ page, advance }) => {
+    const { posts, original } = await recoveryPhoto(page)
+    const before = calls.length
+    await page.route('**/api/generate', () => {}, { times: 1 })
+    await submit(page)
+    const id = (await session(page)).requestId
+    await advance(9999)
+    assert.equal(await page.locator('.generation-recovery').count(), 0)
+    await advance(1)
+    await page.locator('.generation-recovery').waitFor()
+    await checkOriginalDownload(page, original)
+    assert.deepEqual(posts, [id])
+    await retry(page).click()
+    await page.locator('.result').waitFor()
+    assert.deepEqual(posts, [id, id])
+    assert.equal(calls.length, before + 1)
+  })
+
+  await scenario('recovery while an accepted job runs only checks status and waits for the original result', {}, async ({ page, advance }) => {
+    const { posts } = await recoveryPhoto(page)
+    const before = calls.length
+    holdGeneration = true
+    await page.route('**/api/generations/**', disconnect)
+    await submit(page)
+    await waitUntil(() => Promise.resolve(calls.length > before), 'Provider did not start')
+    const id = (await session(page)).requestId
+    await advance(1100)
+    await page.locator('.generation-recovery').waitFor()
+    await page.unroute('**/api/generations/**')
+    await retry(page).click()
+    await page.locator('.generating-message').waitFor()
+    releaseGeneration()
+    releaseGeneration = undefined
+    await page.locator('.result').waitFor()
+    assert.deepEqual(posts, [id])
+    assert.equal(calls.length, before + 1)
+  })
+
+  await scenario('recovery preserves an uncertain provider decision across reload and permits local download', {}, async ({ page }) => {
+    const { original, posts } = await recoveryPhoto(page)
+    const before = calls.length
+    await page.route('**/api/generate', (route) => route.fulfill({ status: 502, json: {
+      status: 'failed', code: 'GENERATION_UNCONFIRMED', error: 'Provider timeout', retryable: false,
+    } }))
+    await submit(page)
+    await page.getByRole('heading', { name: /Hasil belum terkonfirmasi/ }).waitFor()
+    await page.reload()
+    await page.getByRole('heading', { name: /Hasil belum terkonfirmasi/ }).waitFor()
+    await checkOriginalDownload(page, original)
+    assert.equal(await retry(page).count(), 0)
+    assert.equal(posts.length, 1)
+    assert.equal(calls.length, before)
+  })
+
+  for (const manual of [false, true]) {
+    await scenario(`recovery after lost reply uses status only on ${manual ? 'manual retry' : 'automatic polling'}`, {}, async ({ page, advance }) => {
+      const { posts } = await recoveryPhoto(page)
+      const before = calls.length
+      await page.route('**/api/generate', async (route) => {
+        await route.fetch() // Server completed the real local job. Lose just its reply.
+        await route.abort('connectionreset')
+      })
+      await page.route('**/api/generations/**', disconnect)
+      await submit(page)
+      await page.locator('.generation-recovery').waitFor()
+      assert.equal(calls.length, before + 1)
+      const id = (await session(page)).requestId
+      await page.unroute('**/api/generations/**')
+      if (manual) await retry(page).click()
+      else await advance(10000)
+      await page.locator('.result').waitFor()
+      assert.deepEqual(posts, [id])
+      assert.equal(calls.length, before + 1, 'A lost response cannot spend a second generation')
+    })
+  }
+
+  await scenario('recovery after confirmed provider failure lets the visitor retry with the same JPG', {}, async ({ page }) => {
+    const { original, posts } = await recoveryPhoto(page)
+    failGeneration = true
+    await submit(page)
+    await page.locator('.confirm-screen .error-message').waitFor()
+    await checkOriginalDownload(page, original)
+    const afterFailure = calls.length
+    failGeneration = false
+    await retry(page).dblclick()
+    await page.locator('.result').waitFor()
+    assert.equal(posts.length, 2)
+    assert.ok(posts[0] && posts[1] && posts[0] !== posts[1], 'Only a terminal failure permits a fresh generation ID')
+    assert.equal(calls.length, afterFailure + 1)
+    assert.ok(calls.at(-1).photo.equals(original))
+  })
+
+  await scenario('recovery of a missing result image downloads the original and retries only the image', {}, async ({ page }) => {
+    const { original, posts } = await recoveryPhoto(page)
+    const before = calls.length
+    await page.route('**/api/download/*', disconnect)
+    await submit(page)
+    const photo = page.locator('.polaroid')
+    const reload = photo.getByRole('button', { name: /Muat ulang hasil/i })
+    await reload.waitFor()
+    await checkOriginalDownload(page, original)
+    await page.unroute('**/api/download/*')
+    await reload.click()
+    const result = photo.getByRole('img', { name: 'Hasil foto kenangan' })
+    await result.waitFor()
+    await result.evaluate((image) => image.decode())
+    assert.equal(await photo.locator('a[download]').count(), 0)
+    assert.equal(posts.length, 1)
+    assert.equal(calls.length, before + 1)
+  })
+
+  for (const manual of [false, true]) {
+    await scenario(`recovery clears private session on ${manual ? 'Selesai' : 'two minutes of inactivity'}`, {}, async ({ page, advance }) => {
+      await capture(page)
+      const before = calls.length
+      await page.route('**/api/generate', disconnect)
+      await page.route('**/api/generations/**', disconnect)
+      await submit(page)
+      const recovery = page.locator('.generation-recovery')
+      await recovery.waitFor()
+      if (manual) await recovery.getByRole('button', { name: /Selesai/i }).click()
+      else {
+        await advance(106000)
+        await page.getByText(/\d+\s*detik/i).waitFor()
+        await advance(14001)
+      }
+      await page.locator('.home').waitFor()
+      assert.equal(await session(page), null)
+      assert.equal(await page.locator('img[src^="blob:"], a[download]').count(), 0)
+      await page.reload()
+      await page.locator('.home').waitFor()
+      assert.equal(calls.length, before)
+    })
+  }
 
   await scenario('visibility handler pauses playback and rearms five minutes on return', {}, async ({ page, advance }) => {
     await advance(ATTRACT_IDLE_MS)

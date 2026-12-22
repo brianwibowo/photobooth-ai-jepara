@@ -1,0 +1,21 @@
+.polaroid > img[hidden] { display: none; }
+.result-photo-status {
+  min-height: min(44vh, 480px);
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 14px;
+  background: var(--cream);
+  text-align: center;
+  font-size: 18px;
+  line-height: 1.45;
+}
+.result-photo-status p, .result-photo-status small { flex-basis: 100%; margin: 0; }
+.result-photo-status small { color: var(--muted); }
+.result-photo-status .button { min-height: 54px; padding: 12px 16px; font-size: 16px; }
+@media print {
+  .result-photo-status { display: none; }
+}

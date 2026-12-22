@@ -9,6 +9,9 @@ import { AttractScreen } from './AttractScreen.jsx'
 import { SOUNDTRACK } from './soundtrack.js'
 import { useSoundtrack } from './useSoundtrack.js'
 import { createCameraSounds } from './camera-sounds.js'
+import { createGenerationClient, finalNotices, validResult } from './generation-client.js'
+import { ResultPhoto } from './ResultPhoto.jsx'
+import { RecoveryScreen } from './RecoveryScreen.jsx'
 
 const STEPS = ['character', 'scene', 'camera', 'confirm']
 const STEP_LABELS = ['Tokoh', 'Tempat', 'Foto', 'Cek foto']
@@ -34,14 +37,20 @@ function App() {
   const [galleryDetail, setGalleryDetail] = useState(null)
   const [requestId, setRequestId] = useState(null)
   const [generationNotice, setGenerationNotice] = useState('')
-  const [isBusy, setIsBusy] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const [idleWarning, setIdleWarning] = useState(null)
+  const recovering = Boolean(generationNotice)
+  const terminalRecovery = finalNotices.has(generationNotice)
   const [qrData, setQrData] = useState('')
   const [cameraReady, setCameraReady] = useState(false)
   const [resultRemaining, setResultRemaining] = useState(60)
   const [resultResetRemaining, setResultResetRemaining] = useState(null)
   const [resultExtending, setResultExtending] = useState(false)
   const [resultSessionError, setResultSessionError] = useState('')
-  const generateControllerRef = useRef(null)
+  const generationRef = useRef(null)
+  const nextUploadRef = useRef(null)
+  const requestStartedRef = useRef(0)
+  const photoCachedRef = useRef(false)
   const resultExtensionRef = useRef(null)
   const idleTimerRef = useRef(null)
   const resultTimerRef = useRef(null)
@@ -53,7 +62,6 @@ function App() {
   const sessionIdRef = useRef(null)
   if (!sessionIdRef.current) sessionIdRef.current = crypto.randomUUID()
   const idleExpiresRef = useRef(0)
-  const requestStartedRef = useRef(0)
   const snapshotRef = useRef(null)
   const captureBusyRef = useRef(false)
   const attract = useAttractScreen({ blocked: !hydrated || screen === 'generating' || screen === 'result', onEnter: newSession })
@@ -73,27 +81,28 @@ function App() {
       if (!saved) { clearSnapshot(); setHydrated(true); return }
       sessionIdRef.current = saved.id
       idleExpiresRef.current = saved.idleExpiresAt || Date.now() + SESSION_IDLE_MS
-      requestStartedRef.current = saved.requestStartedAt || Date.now()
+      requestStartedRef.current = saved.requestStartedAt || saved.savedAt
       let restoredScreen = saved.screen
       let restoredResult = saved.result || null
-      let restoredRequestId = saved.requestId || null
+      const restoredRequestId = saved.requestId || null
       let notice = ''
       let blob = null
-      if (['confirm', 'generating', 'camera'].includes(restoredScreen)) {
+      if (saved.photoCached !== false && ['confirm', 'generating', 'camera', 'result'].includes(restoredScreen)) {
         try { blob = await loadPhoto(saved.id) } catch { /* return to camera if unavailable */ }
         if (!(blob instanceof Blob) || blob.size === 0 || blob.size > 8 * 1024 * 1024 || !/^image\/(jpeg|png|webp)$/.test(blob.type)) blob = null
       }
       if (cancelled) return
-      if (['generating', 'result'].includes(restoredScreen) && restoredRequestId) {
+      // The generation client owns status checks for restored jobs. Only an
+      // already displayed result needs a separate check of its QR deadline.
+      if (restoredScreen === 'result' && restoredRequestId) {
         const timeout = window.setTimeout(() => controller.abort(), 6000)
         try {
           const response = await fetch(`/api/generations/${restoredRequestId}`, { signal: controller.signal, cache: 'no-store' })
           const payload = await response.json()
-          if (response.status === 410 || (response.status === 404 && restoredScreen === 'result')) {
+          if (response.status === 410 && payload.code === 'RESULT_EXPIRED') {
             clearSnapshot(); void removePhoto(saved.id).catch(() => {}); setHydrated(true); return
           }
           if (payload.status === 'complete' && validResult(payload.result)) { restoredResult = payload.result; restoredScreen = 'result' }
-          else if (payload.status === 'failed') { restoredRequestId = null; restoredScreen = blob ? 'confirm' : 'camera'; notice = payload.error }
         } catch {
           notice = 'Sesi dipulihkan. Koneksi ke server belum dapat diperiksa.'
         } finally { window.clearTimeout(timeout) }
@@ -108,11 +117,19 @@ function App() {
         else if (restoredScreen === 'confirm' && !blob) { restoredScreen = 'camera'; notice = 'Foto sebelumnya belum tersedia. Silakan ambil ulang.' }
         else if (restoredScreen === 'generating' && !restoredRequestId) { restoredScreen = blob ? 'confirm' : 'camera'; notice = 'Permintaan sebelumnya belum tercatat. Periksa foto sebelum mencoba lagi.' }
       }
+      photoCachedRef.current = Boolean(blob)
       if (blob) { setPhotoFile(new File([blob], 'capture.jpg', { type: blob.type || 'image/jpeg' })); replacePhoto(URL.createObjectURL(blob)) }
       if (saved.screen === 'generating' && restoredScreen !== 'generating' && restoredScreen !== 'result') idleExpiresRef.current = Date.now() + SESSION_IDLE_MS
       setSceneId(saved.sceneId); setCharacterId(saved.characterId); setPeople(saved.people); setBackgroundStyle(saved.backgroundStyle)
       setRequestId(restoredRequestId); setResult(restoredResult); setScreen(restoredScreen)
-      setIsBusy(restoredScreen === 'generating'); setGenerationNotice(notice); setError(notice)
+      if (saved.recovery && restoredScreen === 'generating') {
+        setGenerationNotice(finalNotices.has(saved.recovery) ? saved.recovery : 'connection')
+      }
+      if (saved.recovery && restoredScreen === 'confirm') {
+        setGenerationNotice('failed')
+        notice = 'Proses sebelumnya belum berhasil. Foto yang sama bisa digunakan kembali.'
+      }
+      setError(notice)
       const galleryActive = saved.galleryOpen && saved.galleryExpiresAt > Date.now()
       setIsGalleryOpen(Boolean(galleryActive)); setGalleryExpiresAt(saved.galleryExpiresAt || 0)
       if (galleryActive && saved.galleryDetail && /^\/(api\/gallery\/image|assets)\//.test(saved.galleryDetail.src)) setGalleryDetail(saved.galleryDetail)
@@ -123,15 +140,15 @@ function App() {
   }, [])
   useEffect(() => {
     if (!hydrated) return
-    snapshotRef.current = { id: sessionIdRef.current, screen, sceneId, characterId, backgroundStyle, people, requestId, requestStartedAt: requestStartedRef.current, result, idleExpiresAt: idleExpiresRef.current, galleryOpen: isGalleryOpen, galleryExpiresAt, galleryDetail }
+    snapshotRef.current = { id: sessionIdRef.current, screen, sceneId, characterId, backgroundStyle, people, requestId, requestStartedAt: requestStartedRef.current, photoCached: photoCachedRef.current, recovery: generationNotice, result, idleExpiresAt: idleExpiresRef.current, galleryOpen: isGalleryOpen, galleryExpiresAt, galleryDetail }
     writeSnapshot(snapshotRef.current)
-  }, [hydrated, screen, sceneId, characterId, backgroundStyle, people, requestId, result, isGalleryOpen, galleryExpiresAt, galleryDetail])
+  }, [hydrated, screen, sceneId, characterId, backgroundStyle, people, requestId, generationNotice, result, isGalleryOpen, galleryExpiresAt, galleryDetail])
   useEffect(() => {
     const save = () => { if (snapshotRef.current) writeSnapshot({ ...snapshotRef.current, idleExpiresAt: idleExpiresRef.current }) }
     window.addEventListener('pagehide', save)
     return () => window.removeEventListener('pagehide', save)
   }, [])
-  useEffect(() => () => { stopCamera(); generateControllerRef.current?.abort(); resultExtensionRef.current?.abort(); clearTimeout(idleTimerRef.current); clearTimeout(galleryTimerRef.current); clearInterval(resultTimerRef.current); if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current) }, [])
+  useEffect(() => () => { stopCamera(); generationRef.current?.stop(); resultExtensionRef.current?.abort(); clearTimeout(idleTimerRef.current); clearTimeout(galleryTimerRef.current); clearInterval(resultTimerRef.current); if (photoUrlRef.current) URL.revokeObjectURL(photoUrlRef.current) }, [])
   useEffect(() => { window.scrollTo(0, 0) }, [screen])
   useEffect(() => { if (isGalleryOpen) loadGallery() }, [isGalleryOpen])
   useEffect(() => {
@@ -141,23 +158,38 @@ function App() {
     return () => clearTimeout(galleryTimerRef.current)
   }, [isGalleryOpen, galleryExpiresAt])
   useEffect(() => {
-    if (result?.qrUrl) QRCode.toDataURL(result.qrUrl, { width: 280, margin: 1, color: { dark: '#173e40', light: '#ffffff' } }).then(setQrData)
+    if (!result?.qrUrl) return
+    let cancelled = false
+    QRCode.toDataURL(result.qrUrl, { width: 280, margin: 1, color: { dark: '#173e40', light: '#ffffff' } })
+      .then((url) => { if (!cancelled) setQrData(url) })
+    return () => { cancelled = true }
   }, [result?.qrUrl])
   useEffect(() => {
     clearTimeout(idleTimerRef.current)
-    if (!hydrated || screen === 'home' || screen === 'result' || screen === 'generating') return undefined
-    const schedule = () => { clearTimeout(idleTimerRef.current); idleTimerRef.current = window.setTimeout(newSession, Math.max(0, idleExpiresRef.current - Date.now())) }
+    setIdleWarning(null)
+    if (!hydrated || screen === 'home' || screen === 'result' || (screen === 'generating' && !recovering)) return undefined
+    const schedule = () => {
+      clearTimeout(idleTimerRef.current)
+      const left = idleExpiresRef.current - Date.now()
+      if (left <= 0) return newSession()
+      if (recovering) setIdleWarning(left <= 15000 ? Math.ceil(left / 1000) : null)
+      const delay = !recovering ? left : left > 15000 ? left - 15000 : Math.min(1000, left)
+      idleTimerRef.current = window.setTimeout(schedule, delay)
+    }
     const armIdleReset = (event) => {
       if (!event.isTrusted) return
       idleExpiresRef.current = Date.now() + SESSION_IDLE_MS
-      if (snapshotRef.current) writeSnapshot({ ...snapshotRef.current, idleExpiresAt: idleExpiresRef.current })
+      if (snapshotRef.current) {
+        snapshotRef.current.idleExpiresAt = idleExpiresRef.current
+        writeSnapshot(snapshotRef.current)
+      }
       schedule()
     }
     const events = ['pointerdown', 'keydown', 'touchstart', 'touchmove', 'wheel', 'input']
     events.forEach((event) => document.addEventListener(event, armIdleReset, { passive: true }))
     schedule()
     return () => { clearTimeout(idleTimerRef.current); events.forEach((event) => document.removeEventListener(event, armIdleReset)) }
-  }, [screen, hydrated])
+  }, [screen, hydrated, recovering])
   useEffect(() => {
     clearInterval(resultTimerRef.current)
     if (screen !== 'result' || !result) return undefined
@@ -179,7 +211,7 @@ function App() {
     return () => clearInterval(resultTimerRef.current)
   }, [screen, result])
 
-  function go(next) { idleExpiresRef.current = Date.now() + SESSION_IDLE_MS; setError(''); setScreen(next) }
+  function go(next) { idleExpiresRef.current = Date.now() + SESSION_IDLE_MS; setError(''); setGenerationNotice(''); setChecking(false); setScreen(next) }
   function openGallery() { setGalleryDetail(null); setGalleryExpiresAt(Date.now() + 45000); setIsGalleryOpen(true) }
   function closeGallery() { setGalleryDetail(null); setIsGalleryOpen(false); setGalleryExpiresAt(0) }
   function replacePhoto(nextUrl) {
@@ -198,10 +230,10 @@ function App() {
     if (!BACKGROUND_STYLES.includes(style) || style === backgroundStyle) return
     setBackgroundStyle(style); setRequestId(null); setGenerationNotice(''); setError('')
   }
-  async function startCamera() {
+  async function startCamera(retry = false) {
     stopCamera()
     const activeRequestId = ++cameraRequestRef.current
-    setError('')
+    if (retry) setError('')
     setCameraReady(false)
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Kamera tidak tersedia di perangkat ini.')
@@ -252,8 +284,12 @@ function App() {
       if (!blob?.size) return setError('Foto belum siap. Coba ambil ulang.')
       onShutter()
       const file = new File([blob], 'capture.jpg', { type: 'image/jpeg' })
-      try { await savePhoto(activeSession, file) } catch { /* allow capture even if browser storage is blocked */ }
+      // A failed retake write may leave the previous capture in IndexedDB.
+      // Keep the new JPEG usable in memory, but never restore the older one.
+      const cached = await savePhoto(activeSession, file).then(() => true, () => false)
       if (!stillActive()) { void removePhoto(activeSession).catch(() => {}); return }
+      photoCachedRef.current = cached
+      if (!cached) void removePhoto(activeSession).catch(() => {})
       setRequestId(null); setPhotoFile(file); replacePhoto(URL.createObjectURL(blob)); stopCamera(); go('confirm')
     } catch {
       if (stillActive()) setError('Foto belum siap. Coba ambil ulang.')
@@ -261,62 +297,67 @@ function App() {
       if (stillActive()) captureBusyRef.current = false
     }
   }
-  function validResult(payload) { return payload && /^\/api\/download\/[A-Za-z0-9_-]+$/.test(payload.imageUrl) && typeof payload.qrUrl === 'string' && Number.isFinite(Date.parse(payload.downloadExpiresAt)) }
-  function receiveResult(payload) {
-    if (!validResult(payload)) throw new Error('Respons hasil foto belum valid. Silakan periksa status lagi.')
-    setResult(payload); setQrData(''); setIsBusy(false); setGenerationNotice(''); go('result')
-  }
-  useEffect(() => {
-    if (!hydrated || screen !== 'generating' || !requestId) return undefined
-    let stopped = false; let timer; let controller; let missing = 0
-    const poll = async () => {
-      controller = new AbortController()
-      const timeout = window.setTimeout(() => controller.abort(), 8000)
-      try {
-        const response = await fetch(`/api/generations/${requestId}`, { signal: controller.signal, cache: 'no-store' })
-        const payload = await response.json()
-        if (stopped) return
-        if (response.status === 410) { newSession(); return }
-        if (payload.status === 'complete') { receiveResult(payload.result); return }
-        if (payload.status === 'failed') { setRequestId(null); setIsBusy(false); go(photoFile ? 'confirm' : 'camera'); setError(payload.error); return }
-        if (response.status === 404) missing += 1
-        else if (!response.ok && response.status !== 202) throw new Error('Status proses belum dapat diperiksa.')
-        if (Date.now() - requestStartedRef.current > 360000) setGenerationNotice('Proses belum selesai. Kamu boleh kembali ke cek foto; permintaan yang sama tetap akan diperiksa saat mencoba lagi.')
-        if (missing >= 4 && !generateControllerRef.current) { setIsBusy(false); go(photoFile ? 'confirm' : 'camera'); setError('Permintaan belum terkonfirmasi. Coba lagi untuk memeriksa permintaan yang sama.'); return }
-      } catch { if (!stopped) setGenerationNotice('Koneksi belum merespons. Kami memeriksa proses yang sama; tidak mengirim generasi baru.') }
-      finally { window.clearTimeout(timeout) }
-      if (!stopped) timer = window.setTimeout(poll, 2000)
-    }
-    timer = window.setTimeout(poll, 1000)
-    return () => { stopped = true; clearTimeout(timer); controller?.abort() }
-  }, [hydrated, screen, requestId])
-  async function generate() {
-    if (isBusy || generateControllerRef.current) return
+  function generate() {
+    if (nextUploadRef.current || generationRef.current) return
     if (!photoFile || !scene || !character) return setError('Foto, tempat, dan tokoh wajib dipilih.')
+    // Only an explicit first attempt (or a confirmed failure) gets a new ID.
+    // This one-shot intent is never persisted. Refresh only checks the receipt.
     const id = requestId || crypto.randomUUID()
-    if (!requestId) requestStartedRef.current = Date.now()
-    setRequestId(id); setError(''); setGenerationNotice(''); setScreen('generating'); setIsBusy(true)
-    const body = new FormData(); body.append('photo', photoFile); body.append('sceneId', scene.id); body.append('characterId', character.id); body.append('backgroundStyle', backgroundStyle)
-    if (people !== null) body.append('people', String(people))
-    const controller = new AbortController(); generateControllerRef.current = controller
-    const activeSession = sessionIdRef.current
-    // Store the receipt before sending, even if the browser reloads before React commits.
-    snapshotRef.current = { ...snapshotRef.current, id: activeSession, screen: 'generating', sceneId, characterId, backgroundStyle, people, requestId: id, requestStartedAt: requestStartedRef.current, result: null, idleExpiresAt: idleExpiresRef.current, galleryOpen: false }
-    writeSnapshot(snapshotRef.current)
-    try {
-      const response = await fetch('/api/generate', { method: 'POST', headers: { 'x-generation-id': id }, body, signal: controller.signal })
-      const payload = await response.json().catch(() => ({}))
-      if (controller.signal.aborted || activeSession !== sessionIdRef.current) return
-      if (response.status === 202) { setGenerationNotice('Proses sebelumnya masih berjalan. Menunggu hasil yang sama…'); return }
-      if (!response.ok) {
-        if (payload.status === 'failed' || (response.status < 500 && payload.code !== 'GENERATION_RATE_LIMITED')) setRequestId(null)
-        setIsBusy(false); go('confirm'); setError(payload.error || 'Generasi foto belum terkonfirmasi. Coba lagi untuk memeriksa permintaan yang sama.'); return
-      }
-      receiveResult(payload)
-    } catch (err) {
-      if (!controller.signal.aborted && activeSession === sessionIdRef.current) setGenerationNotice(err.message || 'Koneksi terputus. Memeriksa proses yang sama…')
-    } finally { if (generateControllerRef.current === controller) generateControllerRef.current = null }
+    if (!requestId) {
+      nextUploadRef.current = id
+      requestStartedRef.current = Date.now()
+    }
+    setRequestId(id)
+    go('generating')
   }
+
+  useEffect(() => {
+    if (!hydrated || screen !== 'generating' || !requestId || terminalRecovery) return
+    let body = null
+    if (photoFile && characterId && sceneId) {
+      body = new FormData()
+      body.append('photo', photoFile)
+      body.append('sceneId', sceneId)
+      body.append('characterId', characterId)
+      body.append('backgroundStyle', backgroundStyle)
+      if (people !== null) body.append('people', String(people))
+    }
+    const client = createGenerationClient({
+      id: requestId,
+      body,
+      startedAt: requestStartedRef.current,
+      onChecking: setChecking,
+      onNotice(reason) {
+        // Background polls must not extend an abandoned visitor's session.
+        if (reason && !snapshotRef.current?.recovery) idleExpiresRef.current = Date.now() + SESSION_IDLE_MS
+        setGenerationNotice(reason)
+        setChecking(false)
+      },
+      onResult(payload) {
+        setResult(payload)
+        setQrData('')
+        go('result')
+      },
+      onFailure(data) {
+        setRequestId(null)
+        go(photoFile ? 'confirm' : 'camera')
+        if (photoFile) setGenerationNotice('failed')
+        setError(data.error || 'Foto belum berhasil dibuat. Silakan coba lagi.')
+      },
+    })
+    generationRef.current = client
+    const submit = nextUploadRef.current === requestId
+    nextUploadRef.current = null
+    // The snapshot effect above saves the ID before the first network call.
+    void client.start(submit)
+    window.addEventListener('online', client.reconnect)
+    return () => {
+      window.removeEventListener('online', client.reconnect)
+      client.stop()
+      generationRef.current = null
+    }
+  }, [screen, hydrated, requestId, photoFile, sceneId, characterId, backgroundStyle, people, terminalRecovery])
+
   async function loadGallery() {
     setGalleryLoading(true); setGalleryError('')
     try {
@@ -357,7 +398,28 @@ function App() {
       if (resultExtensionRef.current === controller) { resultExtensionRef.current = null; setResultExtending(false) }
     }
   }
-  function newSession() { const oldId = sessionIdRef.current; snapshotRef.current = null; clearSnapshot(); void removePhoto(oldId).catch(() => {}); sessionIdRef.current = crypto.randomUUID(); idleExpiresRef.current = 0; requestStartedRef.current = 0; setRequestId(null); setIsBusy(false); setGenerationNotice(''); closeGallery(); stopCamera(); generateControllerRef.current?.abort(); generateControllerRef.current = null; resultExtensionRef.current?.abort(); resultExtensionRef.current = null; clearInterval(resultTimerRef.current); setResultResetRemaining(null); setResultExtending(false); setResultSessionError(''); setIsGalleryOpen(false); setResult(null); setQrData(''); setError(''); replacePhoto(null); setPhotoFile(null); setSceneId(null); setBackgroundStyle(DEFAULT_BACKGROUND_STYLE); setPeople(null); setCharacterId(null); go('home') }
+  function newSession() {
+    const oldId = sessionIdRef.current
+    generationRef.current?.stop()
+    generationRef.current = null
+    nextUploadRef.current = null
+    requestStartedRef.current = 0
+    photoCachedRef.current = false
+    snapshotRef.current = null
+    clearSnapshot()
+    void removePhoto(oldId).catch(() => {})
+    sessionIdRef.current = crypto.randomUUID()
+    setRequestId(null)
+    closeGallery()
+    stopCamera()
+    resultExtensionRef.current?.abort()
+    resultExtensionRef.current = null
+    clearInterval(resultTimerRef.current)
+    setResultResetRemaining(null); setResultExtending(false); setResultSessionError('')
+    setResult(null); setQrData(''); replacePhoto(null); setPhotoFile(null)
+    setSceneId(null); setBackgroundStyle(DEFAULT_BACKGROUND_STYLE); setPeople(null); setCharacterId(null)
+    go('home')
+  }
 
   if (!hydrated) return <main className="generating screen-content"><p role="status">Memulihkan sesi…</p></main>
 
@@ -367,10 +429,14 @@ function App() {
     {screen === 'home' && <Home onStart={begin} onGallery={openGallery} paused={attract.active || attract.waking} />}
     {screen === 'scene' && <ScenePicker scene={scene} character={character} backgroundStyle={backgroundStyle} onStyle={chooseBackgroundStyle} onSelect={chooseScene} onNext={() => { if (scene && character) go('camera') }} onBack={() => go('character')} />}
     {screen === 'character' && <CharacterPicker character={character} onSelect={(id) => { if (id !== characterId) { setRequestId(null); setSceneId(null) }; setCharacterId(id) }} onNext={() => { if (character) go('scene') }} onBack={newSession} />}
-    {screen === 'camera' && <CameraScreen people={people} onPeople={(value) => { setRequestId(null); setPeople(value) }} videoRef={videoRef} cameraReady={cameraReady} onStart={startCamera} onStop={stopCamera} onCapture={capturePhoto} onBack={() => { stopCamera(); go('scene') }} error={error || generationNotice} />}
-    {screen === 'confirm' && <ConfirmScreen people={people} photo={photo} scene={scene} character={character} onBack={() => go('camera')} onGenerate={generate} error={error} />}
-    {screen === 'generating' && <GeneratingScreen photo={photo} notice={generationNotice} onBack={() => { generateControllerRef.current?.abort(); generateControllerRef.current = null; setIsBusy(false); go(photoFile ? 'confirm' : 'camera') }} />}
-    {screen === 'result' && <ResultScreen result={result} qrData={qrData} remaining={resultRemaining} notice={error} onNew={newSession} onGallery={openGallery} onPrint={() => window.print()} />}
+    {screen === 'camera' && <CameraScreen people={people} onPeople={(value) => { setRequestId(null); setPeople(value) }} videoRef={videoRef} cameraReady={cameraReady} onStart={startCamera} onStop={stopCamera} onCapture={capturePhoto} onBack={() => { stopCamera(); go('scene') }} error={error} />}
+    {recovering && <RecoveryScreen photo={photo} reason={generationNotice} error={error}
+      checking={checking} warning={idleWarning} onFinish={newSession}
+      onRetry={screen === 'confirm' ? generate : () => generationRef.current?.retry()}
+      onRetake={screen === 'confirm' ? () => go('camera') : null} />}
+    {!recovering && screen === 'confirm' && <ConfirmScreen people={people} photo={photo} scene={scene} character={character} onBack={() => go('camera')} onGenerate={generate} error={error} />}
+    {!recovering && screen === 'generating' && <GeneratingScreen photo={photo} />}
+    {screen === 'result' && <ResultScreen original={photo} result={result} qrData={qrData} remaining={resultRemaining} notice={error} onNew={newSession} onGallery={openGallery} onPrint={() => window.print()} />}
 
     {STEPS.includes(screen) && <Progress current={stepIndex} />}
     {isGalleryOpen && <GalleryModal items={gallery} loading={galleryLoading} error={galleryError} onRetry={loadGallery} onClose={closeGallery} selectedPhoto={galleryDetail} onPhotoSelect={setGalleryDetail} />}
@@ -533,7 +599,7 @@ function CameraScreen({ people, onPeople, videoRef, cameraReady, onStart, onStop
       <div className="capture-people-options">{[null, 1, 2, 3, 4].map((count) => <button type="button" key={count ?? 'photo'} aria-pressed={people === count} aria-label={count === null ? 'Ikuti jumlah orang di foto' : `${count} pengunjung`} onClick={() => onPeople(count)}>{count === null ? 'Ikuti foto' : count}</button>)}</div>
       <p>Tidak termasuk tokoh pilihanmu.</p>
     </fieldset>
-  </FlowHeading><div className="camera-stage"><video ref={videoRef} autoPlay playsInline muted /><div className="camera-guide"><span /><span /><span /><span /></div>{countdown !== null && <div className="camera-countdown" aria-live="assertive">{countdown}</div>}<div className="camera-hint">{cameraReady ? 'Kamera siap · pastikan wajah terlihat jelas' : 'Menunggu izin kamera…'}</div></div><div className="flow-footer">{error && <ErrorMessage text={error} />}<div className="camera-actions"><BackButton onClick={onBack} /><button className="button primary capture-button" onClick={captureWithCountdown} disabled={!cameraReady || countdown !== null}>{countdown !== null ? `Bersiap… ${countdown}` : 'Ambil foto'} <span>◉</span></button>{!cameraReady && <button className="button secondary camera-start" onClick={onStart}>Aktifkan kamera <span>↗</span></button>}</div></div></main>
+  </FlowHeading><div className="camera-stage"><video ref={videoRef} autoPlay playsInline muted /><div className="camera-guide"><span /><span /><span /><span /></div>{countdown !== null && <div className="camera-countdown" aria-live="assertive">{countdown}</div>}<div className="camera-hint">{cameraReady ? 'Kamera siap · pastikan wajah terlihat jelas' : 'Menunggu izin kamera…'}</div></div><div className="flow-footer">{error && <ErrorMessage text={error} />}<div className="camera-actions"><BackButton onClick={onBack} /><button className="button primary capture-button" onClick={captureWithCountdown} disabled={!cameraReady || countdown !== null}>{countdown !== null ? `Bersiap… ${countdown}` : 'Ambil foto'} <span>◉</span></button>{!cameraReady && <button className="button secondary camera-start" onClick={() => onStart(true)}>Aktifkan kamera <span>↗</span></button>}</div></div></main>
 }
 
 function ConfirmScreen({ people, photo, scene, character, onBack, onGenerate, error }) { return <main className="flow screen-content horizontal-flow confirm-screen"><FlowHeading kicker="04 / CEK FOTO" title={<>Sudah siap<br /><em>jadi kenangan?</em></>} copy="Periksa foto dan pilihanmu sebelum kami menyusun hasil akhir." /><div className="confirm-layout"><div className="photo-preview"><img src={photo} alt="Pratinjau foto pengunjung" /><div className="photo-label">FOTO KAMU{people !== null && ` · ${people} PENGUNJUNG`}</div></div><div className="summary-card"><span className="summary-kicker">KISAH PILIHANMU</span><h3>{scene?.name}</h3><p>{scene?.location}</p><p className="scene-style">Nuansa {scene?.backgroundStyle === 'warna' ? 'Warna' : 'Vintage'}</p>{scene?.activity && <p className="scene-activity">Aktivitas: {scene.activity}</p>}<div className="summary-character"><img src={character?.reference} alt="" /><span><small>Bersama</small><strong>{character?.name}</strong></span></div><p className="privacy-note">Pastikan semua wajah terlihat jelas. Kamu bisa mengambil ulang foto sebelum melanjutkan.</p></div></div><div className="flow-footer">{error && <ErrorMessage text={error} />}<div className="flow-actions"><BackButton onClick={onBack} label="Ambil ulang" /><button className="button primary" onClick={onGenerate}>{error ? 'Coba lagi' : 'Buat foto kenangan'} <span>→</span></button></div></div></main> }
@@ -547,14 +613,14 @@ const GENERATING_MESSAGES = [
   { title: 'Menanti potret', emphasis: 'kenanganmu…', note: 'AI masih mengolah foto. Tetap di sini sampai hasilnya tampil.' },
 ]
 
-function GeneratingScreen({ photo, notice, onBack }) {
+function GeneratingScreen({ photo }) {
   const [messageIndex, setMessageIndex] = useState(0)
   useEffect(() => {
     const timer = window.setInterval(() => setMessageIndex((index) => (index + 1) % GENERATING_MESSAGES.length), 5000)
     return () => window.clearInterval(timer)
   }, [])
   const message = GENERATING_MESSAGES[messageIndex]
-  return <main className="generating screen-content"><div className="generating-photo">{photo ? <img src={photo} alt="Foto seluruh pengunjung yang sedang diproses" /> : <p role="status">Memeriksa hasil foto…</p>}</div><p className="eyebrow">FOTO SEDANG DIPROSES</p><div className="generating-message" role="status" aria-live="polite" aria-atomic="true"><h1>{message.title}<br /><em>{message.emphasis}</em></h1><p className="generating-note">{message.note}</p></div><div className="loading-line"><span /></div><small>Waktu proses dapat berbeda untuk setiap foto.</small>{notice && <div className="generation-recovery" role="status"><p>{notice}</p><button className="text-button" onClick={onBack}>Kembali ke cek foto</button></div>}</main>
+  return <main className="generating screen-content"><div className="generating-photo">{photo ? <img src={photo} alt="Foto seluruh pengunjung yang sedang diproses" /> : <p role="status">Memeriksa hasil foto…</p>}</div><p className="eyebrow">FOTO SEDANG DIPROSES</p><div className="generating-message" role="status" aria-live="polite" aria-atomic="true"><h1>{message.title}<br /><em>{message.emphasis}</em></h1><p className="generating-note">{message.note}</p></div><div className="loading-line"><span /></div><small>Waktu proses dapat berbeda untuk setiap foto.</small></main>
 }
 
 function EmailPhotoForm({ delivery, sessionExpiresAt }) {
@@ -640,18 +706,19 @@ function EmailPhotoForm({ delivery, sessionExpiresAt }) {
   </section>
 }
 
-function ResultScreen({ result, qrData, remaining, notice, onNew, onGallery, onPrint }) {
+function ResultScreen({ result, original, qrData, remaining, notice, onNew, onGallery, onPrint }) {
+  const [photoReady, setPhotoReady] = useState(false)
   const character = result?.character
   const scene = result?.scene
   return <main className="result screen-content">
     {notice && <ErrorMessage text={notice} />}
     <div className="result-heading"><LogoStrip /><p className="eyebrow">HASIL KENANGAN</p><h1>Inilah <em>kisahmu.</em></h1><p>Terima kasih sudah menghidupkan kembali cerita di Museum R.A. Kartini.</p></div>
     <div className="result-layout">
-      <div className="polaroid"><img src={result?.imageUrl} alt="Hasil foto kenangan" /><div className="polaroid-footer"><img src="/assets/logo/logo-museum.webp" alt="Museum R.A. Kartini" /><span className="result-caption">{character && scene ? <><strong>Bersama {character.name}</strong><small>{scene.name} · {scene.location}</small>{scene.backgroundStyle && <span className="result-background-style">Nuansa {scene.backgroundStyle === 'warna' ? 'Warna' : 'Vintage'}</span>}</> : <>Sejarah bukan hanya<br /><b>untuk dikenang.</b></>}</span></div></div>
+      <div className="polaroid"><ResultPhoto key={result.imageUrl} src={result.imageUrl} original={original} onReadyChange={setPhotoReady} /><div className="polaroid-footer"><img src="/assets/logo/logo-museum.webp" alt="Museum R.A. Kartini" /><span className="result-caption">{character && scene ? <><strong>Bersama {character.name}</strong><small>{scene.name} · {scene.location}</small>{scene.backgroundStyle && <span className="result-background-style">Nuansa {scene.backgroundStyle === 'warna' ? 'Warna' : 'Vintage'}</span>}</> : <>Sejarah bukan hanya<br /><b>untuk dikenang.</b></>}</span></div></div>
       <div className="result-tools">
         <div className={`qr-card ${remaining === 0 ? 'expired' : ''}`}><div>{qrData ? <img src={qrData} alt="QR code untuk mengunduh foto" /> : <div className="qr-placeholder" aria-label="QR code sedang disiapkan">QR</div>}</div><div><strong>Scan untuk membawa<br />pulang fotomu</strong><small><b className="qr-expiry">{remaining > 0 ? `QR tersedia ${remaining} detik` : 'QR sudah habis waktunya'}</b><br />{result?.session?.continuationUsed ? 'Setelah waktu habis, kembali ke beranda otomatis.' : 'Saat waktu habis, pilih lanjutkan atau keluar.'}</small></div></div>
         <EmailPhotoForm key={result?.id || result?.imageUrl} delivery={result?.email} sessionExpiresAt={result?.downloadExpiresAt} />
-        <div className="result-download-actions"><a className="button secondary download-button" href={result?.imageUrl} download={result?.filename || `photobooth_kartini_${String(result?.id || 0).padStart(6, '0')}.png`}>Unduh PNG <span>↓</span></a><button className="button secondary print-button" onClick={onPrint}>Cetak <span>↗</span></button></div>
+        <div className="result-download-actions"><a className="button secondary download-button" href={result?.imageUrl} download={result?.filename || `photobooth_kartini_${String(result?.id || 0).padStart(6, '0')}.png`}>Unduh PNG <span>↓</span></a><button className="button secondary print-button" onClick={onPrint} disabled={!photoReady}>Cetak <span>↗</span></button></div>
       </div>
     </div>
     <div className="result-actions"><button className="button outline gallery-button" onClick={onGallery}>Lihat galeri <span>↗</span></button><button className="button outline" onClick={onNew}>Mulai sesi baru <span>↻</span></button></div>

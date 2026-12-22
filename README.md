@@ -240,12 +240,40 @@ cache foto tidak dipulihkan setelah dua puluh menit dan dibersihkan saat app dib
 Jika cache foto hilang/diblokir, kembali ke kamera untuk ambil ulang. Jika seluruh
 sessionStorage diblokir, refresh memulai dari beranda. Tab baru memulai sesi baru.
 
+### Saat koneksi kiosk terganggu
+
+1. Biarkan tab tetap terbuka. Jika unggahan tersendat selama 10 detik atau
+   koneksi gagal, layar pemulihan menampilkan foto asli yang masih tersedia.
+   Petugas bisa memilih **Simpan foto asli (JPG)** tanpa internet. File ini
+   tetap berada di komputer setelah sesi selesai. Serahkan kepada pengunjung
+   dan bersihkan salinannya sesuai prosedur museum. Aplikasi tidak mengunggah
+   foto asli ke galeri.
+2. Setelah koneksi pulih, aplikasi memeriksa status secara otomatis. Tombol
+   **Coba lagi** juga memeriksa status. Jika permintaan sudah diterima, aplikasi
+   menunggu atau menampilkan hasilnya. Jika server memastikan permintaan belum
+   tercatat, tombol tersebut mengirim ulang foto dan pilihan yang sama dengan
+   ID semula. Tidak perlu memotret ulang. Jika hanya gambar hasil yang gagal
+   tampil, pilih **Muat ulang hasil** untuk mengambil gambar tanpa memanggil AI.
+3. Jika AI sudah dinyatakan gagal, **Coba lagi** memulai permintaan baru
+   dengan foto yang sama. Ini bisa memakai kredit lagi. Jika layanan AI tidak
+   mengonfirmasi hasil, server mulai ulang saat memproses foto, atau waktu QR
+   sudah habis, simpan JPG asli jika dibutuhkan. Kiosk tidak membuat ulang
+   foto dalam keadaan tersebut.
+4. Pilih **Selesai** untuk mengakhiri sesi pemulihan. Setelah dua menit tanpa
+   aktivitas, sesi juga berakhir otomatis dengan peringatan pada 15 detik
+   terakhir. Saat server masih memproses foto, batas ini baru berlaku jika
+   proses melewati enam menit atau statusnya tidak bisa diperiksa. Menutup
+   sesi tidak membatalkan pekerjaan yang sudah diterima server.
+
 Setiap permintaan kiosk membawa header `x-generation-id`. Status SQLite dan
-fingerprint foto/pilihan/nuansa memastikan pengulangan ID yang sama tidak membuat job
-baru. Refresh selama generasi memeriksa `GET /api/generations/:id` dan tidak
-mengirim ulang POST otomatis. Restart server menandai job terputus sebagai gagal;
-operator/pengunjung memilih retry secara eksplisit. Ini tidak menjamin billing
-exactly-once dari provider yang mengalami timeout atau fallback.
+fingerprint foto/pilihan/nuansa memastikan pengulangan ID yang sama tidak membuat
+pekerjaan baru. Pengunjung berikutnya mendapat ID baru meski semua pilihan
+sama. Refresh dan pemulihan jaringan hanya memeriksa `GET /api/generations/:id`.
+Jangan refresh saat offline karena halaman dapat gagal dimuat kembali.
+Server menahan peralihan otomatis ke generator gambar kedua bila balasan
+generator pertama hilang atau tidak pasti. Model cadangan untuk pemeriksaan
+tokoh tetap dapat memeriksa gambar yang sama. Jumlah tagihan akhir penyedia
+tidak dapat dijamin oleh aplikasi jika respons dari penyedia hilang.
 SQLite juga menyimpan snapshot pilihan tokoh, lokasi, nuansa, ID/hash aset latar,
 dan jumlah opsional bersama hasil agar pemulihan hasil memakai metadata sesi itu.
 
@@ -372,7 +400,9 @@ termasuk pemeriksaan jumlah orang, pakaian, arsitektur, koleksi dan diorama.
 Audit layar tunggu menggunakan clock browser yang dipercepat, video MP4 asli,
 dan provider/kamera simulasi. Skenario meliputi batas lima menit, dua menit
 privasi, perlindungan generasi/QR, loop, sentuhan tanpa klik tembus, pemutaran
-gagal, tab tersembunyi, serta landscape/portrait/mobile. Hasil dan screenshot
+gagal, tab tersembunyi, serta landscape/portrait/mobile. Audit juga memeriksa
+putus koneksi, unduhan JPG asli saat offline, tombol ganda, balasan terlambat,
+dan pergantian pengunjung dalam satu tab. Hasil dan screenshot
 tersimpan di `output/playwright/attract/` dan tidak ikut Git.
 
 ## Pemeriksaan tokoh sebelum hasil diterbitkan

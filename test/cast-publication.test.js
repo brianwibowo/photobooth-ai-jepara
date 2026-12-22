@@ -410,6 +410,23 @@ test('a backup configured as the resolved primary is never tried a second time',
   await assertUnpublished(f)
 })
 
+for (const cause of [new DOMException('Timed out', 'TimeoutError'), new TypeError('fetch failed'), Object.assign(new Error('Bad gateway'), { code: 'OPENROUTER_HTTP_502' })]) {
+  test('an uncertain image response never starts another provider on ' + (cause.code || cause.name), async (t) => {
+    const f = await fixture(t, { generationError: cause })
+    const requestId = crypto.randomUUID()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await f.post({ requestId })
+      assert.equal(response.status, 502)
+      const body = await response.json()
+      assert.equal(body.code, 'GENERATION_UNCONFIRMED')
+      assert.equal(body.retryable, false)
+      assertNoResultLinks(body)
+    }
+    assert.equal(f.generationCalls.length, 1)
+    await assertUnpublished(f)
+  })
+}
+
 test('a direct Gemini image can be published with a receipt from the OpenRouter backup verifier', async (t) => {
   const f = await fixture(t, {
     useRealValidator: true,
