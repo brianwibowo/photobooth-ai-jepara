@@ -311,8 +311,13 @@ function App() {
       const response = await fetch('/api/gallery?limit=8')
       const payload = await response.json().catch(() => null)
       if (!response.ok || !payload || !Array.isArray(payload.items)) throw new Error(payload?.error || 'Galeri tidak dapat dimuat. Coba lagi.')
-      setGallery(payload.items.slice(0, 8))
-      setGalleryDetail((current) => current && payload.items.some((item) => (item.thumbnailUrl || item.imageUrl) === current.src) ? { ...current, index: payload.items.findIndex((item) => (item.thumbnailUrl || item.imageUrl) === current.src) } : null)
+      const items = payload.items.slice(0, 8)
+      setGallery(items)
+      setGalleryDetail((current) => {
+        if (!current) return null
+        const index = items.findIndex((item) => (item.thumbnailUrl || item.imageUrl) === current.src)
+        return index >= 0 ? { src: current.src, index } : null
+      })
     } catch (err) {
       setGallery([])
       setGalleryError(err.message || 'Galeri tidak dapat dimuat. Coba lagi.')
@@ -645,6 +650,7 @@ function GalleryModal({ items, loading, error, onRetry, onClose, selectedPhoto, 
   const dialogRef = useRef(null)
   const photoTriggerRef = useRef(null)
   const visibleItems = items.slice(0, 8)
+  const selectedItem = selectedPhoto && visibleItems.find((item) => (item.thumbnailUrl || item.imageUrl) === selectedPhoto.src)
   useEffect(() => {
     const previousFocus = document.activeElement
     const previousOverflow = document.body.style.overflow
@@ -656,14 +662,35 @@ function GalleryModal({ items, loading, error, onRetry, onClose, selectedPhoto, 
     <div className="modal-backdrop" onClick={onClose} inert={selectedPhoto ? true : undefined} aria-hidden={selectedPhoto ? true : undefined}>
       <section className="gallery-modal" ref={dialogRef} tabIndex="-1" role="dialog" aria-modal="true" aria-labelledby="gallery-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => handleGalleryDialogKey(event, dialogRef, onClose)}>
         <div className="modal-header"><div><p className="eyebrow">ARSIP VISUAL MUSEUM</p><h2 id="gallery-title">Galeri <em>terbaru.</em></h2></div><button className="close-button" onClick={onClose} aria-label="Tutup galeri">×</button></div>
-        {loading ? <div className="gallery-status" role="status">Memuat galeri terbaru…</div> : error ? <div className="gallery-status error-message" role="alert">{error}<button className="text-button" onClick={onRetry}>Coba lagi</button></div> : <div className="gallery-grid">{visibleItems.length ? visibleItems.map((item, index) => <button className="gallery-photo-button" key={item.thumbnailUrl || item.imageUrl} onClick={(event) => { photoTriggerRef.current = event.currentTarget; onPhotoSelect({ src: item.thumbnailUrl || item.imageUrl, index }) }} aria-label={`Lihat detail foto ${index + 1}`}><img src={item.thumbnailUrl || item.imageUrl} alt="Potret pengunjung museum" loading="lazy" /></button>) : <div className="empty-gallery">Belum ada hasil di galeri. Jadilah yang pertama membuat kisah.</div>}</div>}
+        {loading ? <div className="gallery-status" role="status">Memuat galeri terbaru…</div> : error ? <div className="gallery-status error-message" role="alert">{error}<button className="text-button" onClick={onRetry}>Coba lagi</button></div> : <div className="gallery-grid">{visibleItems.length ? visibleItems.map((item, index) => {
+          const thumbnail = item.thumbnailUrl || item.imageUrl
+          return <button className="gallery-photo-button" key={thumbnail} onClick={(event) => {
+            photoTriggerRef.current = event.currentTarget
+            onPhotoSelect({ src: thumbnail, index })
+          }} aria-label={`Lihat detail foto ${index + 1}`}>
+            <GalleryImage thumbnail={thumbnail} preview={item.previewUrl} alt="Potret pengunjung museum" />
+          </button>
+        }) : <div className="empty-gallery">Belum ada hasil di galeri. Jadilah yang pertama membuat kisah.</div>}</div>}
       </section>
     </div>
-    {selectedPhoto && <GalleryPhotoDialog photo={selectedPhoto} total={visibleItems.length} returnFocusRef={photoTriggerRef} onClose={() => onPhotoSelect(null)} />}
+    {selectedPhoto && <GalleryPhotoDialog photo={selectedPhoto} preview={selectedItem?.previewUrl} total={visibleItems.length} returnFocusRef={photoTriggerRef} onClose={() => onPhotoSelect(null)} />}
   </>
 }
 
-function GalleryPhotoDialog({ photo, total, returnFocusRef, onClose }) {
+const highDensityGallery = '(min-width: 600px) and (min-resolution: 2dppx), (min-width: 480px) and (min-resolution: 3dppx)'
+
+function GalleryImage({ thumbnail, preview, detail = false, alt }) {
+  const [failedPreview, setFailedPreview] = useState(null)
+  const usePreview = preview && preview !== thumbnail && preview !== failedPreview
+  return <picture>
+    {usePreview && <source media={detail ? undefined : highDensityGallery} srcSet={preview} />}
+    <img src={thumbnail} alt={alt} className={detail ? 'gallery-detail-image' : undefined}
+      loading={detail ? 'eager' : 'lazy'} decoding="async"
+      onError={usePreview ? () => setFailedPreview(preview) : undefined} />
+  </picture>
+}
+
+function GalleryPhotoDialog({ photo, preview, total, returnFocusRef, onClose }) {
   const dialogRef = useRef(null)
   useEffect(() => {
     const previousFocus = returnFocusRef.current || document.activeElement
@@ -675,7 +702,7 @@ function GalleryPhotoDialog({ photo, total, returnFocusRef, onClose }) {
   }, [returnFocusRef])
   return <div className="modal-backdrop gallery-detail-backdrop" onClick={onClose}><section className="gallery-detail" ref={dialogRef} tabIndex="-1" role="dialog" aria-modal="true" aria-labelledby="gallery-detail-title" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => handleGalleryDialogKey(event, dialogRef, onClose)}>
     <div className="modal-header"><div><p className="eyebrow">FOTO {photo.index + 1} DARI {total}</p><h2 id="gallery-detail-title">Foto <em>kenangan.</em></h2></div><button className="close-button" onClick={onClose} aria-label="Tutup detail foto">×</button></div>
-    <img className="gallery-detail-image" src={photo.src} alt={`Foto kenangan pengunjung museum ${photo.index + 1}`} />
+    <GalleryImage thumbnail={photo.src} preview={preview} detail alt={`Foto kenangan pengunjung museum ${photo.index + 1}`} />
   </section></div>
 }
 

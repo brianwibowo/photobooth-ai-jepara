@@ -126,7 +126,7 @@ async function fixture(t, {
 }
 
 function assertNoResultLinks(payload) {
-  for (const key of ['imageUrl', 'thumbnailUrl', 'qrUrl', 'filename', 'email', 'result']) assert.equal(payload[key], undefined, `A failed decision cannot expose ${key}`)
+  for (const key of ['imageUrl', 'thumbnailUrl', 'previewUrl', 'qrUrl', 'filename', 'email', 'result']) assert.equal(payload[key], undefined, `A failed decision cannot expose ${key}`)
 }
 
 async function assertUnpublished(f) {
@@ -196,7 +196,7 @@ test('cast validation gates publication, receives the selected three references,
   assert.equal(manifest.scene.backgroundStyle, 'warna')
   assert.deepEqual((await fs.readdir(path.join(f.dir, 'generated'))).sort(), [row.image_file, row.thumbnail_file].sort())
   const gallery = await (await fetch(f.base + '/api/gallery')).json()
-  assert.deepEqual(gallery, { items: [{ thumbnailUrl: result.thumbnailUrl }] })
+  assert.deepEqual(gallery, { items: [{ thumbnailUrl: result.thumbnailUrl, previewUrl: result.previewUrl }] })
   assert.equal((await fetch(f.base + result.thumbnailUrl)).status, 200)
   assert.equal(JSON.stringify(gallery).includes('/api/download/'), false)
 
@@ -322,7 +322,7 @@ test('the default vision validator publishes only after a passing assessment and
   assertDefaultVisionRequest(f)
   const manifest = JSON.parse(f.db.prepare('SELECT manifest_json FROM results WHERE id = ?').get(result.id).manifest_json)
   assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: primaryModel })
-  assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl }] })
+  assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl, previewUrl: result.previewUrl }] })
   assert.equal((await fetch(f.base + result.imageUrl)).status, 200)
   assert.equal(f.generationCalls.length, 1)
   assert.equal(f.fallbackCalls.length, 0)
@@ -345,7 +345,7 @@ for (const failure of ['metadata 404', 'inference 503']) {
     const result = await response.json()
     const manifest = JSON.parse(f.db.prepare('SELECT manifest_json FROM results WHERE id = ?').get(result.id).manifest_json)
     assert.deepEqual(manifest.castValidation, { ...validationReceipt, model: backupModel })
-    assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl }] })
+    assert.deepEqual(await (await fetch(f.base + '/api/gallery')).json(), { items: [{ thumbnailUrl: result.thumbnailUrl, previewUrl: result.previewUrl }] })
     assert.equal((await fetch(f.base + result.imageUrl)).status, 200)
     const replay = await f.post({ requestId })
     assert.equal(replay.status, 200)

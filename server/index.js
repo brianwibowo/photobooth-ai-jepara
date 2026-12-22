@@ -31,9 +31,14 @@ const RESULT_CONTINUE_GRACE_MS = 10 * 1000
 const RESULT_EXTENSION_MS = 15 * 1000
 const DEFAULT_MAX_UPLOAD_MB = 8
 const DEFAULT_MAX_PIXELS = 24_000_000
+const GALLERY_LIMIT = 8
 
 const safeJson = (value, fallback) => {
   try { return JSON.parse(value) } catch { return fallback }
+}
+function galleryUrls(row) {
+  const file = encodeURIComponent(row.thumbnail_file)
+  return { thumbnailUrl: `/api/gallery/image/${file}`, previewUrl: `/api/gallery/preview/${file}` }
 }
 const uniqueToken = () => crypto.randomBytes(32).toString('base64url')
 const csvEscape = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
@@ -198,6 +203,8 @@ export function createApp(options = {}) {
   let queued = 0
   let lastStartedAt = 0
   const requestHistory = new Map()
+  const previewCache = new Map()
+  const pendingPreviews = new Map()
 
   async function cleanupExpiredResults() {
     if (!(resultRetentionMs > 0)) return 0
@@ -218,6 +225,7 @@ export function createApp(options = {}) {
       }
     })
     remove(rows)
+    for (const row of rows) previewCache.delete(row.thumbnail_file)
     await Promise.all(rows.flatMap((row) => [row.image_file, row.thumbnail_file]).map(async (file) => {
       if (!/^[a-zA-Z0-9._-]+(?:-thumb)?\.(?:png|webp)$/.test(file || '')) return
       try { await fs.unlink(path.join(generatedDir, file)) } catch (error) { if (error?.code !== 'ENOENT') console.error('Expired file cleanup failed') }
@@ -477,23 +485,52 @@ export function createApp(options = {}) {
       geminiModel: process.env.GEMINI_MODEL || DEFAULT_MODEL
     })
   })
-  app.get('/api/gallery', (req, res) => {
-    const limit = Math.min(Math.max(Math.floor(Number(req.query.limit) || 8), 1), 8)
+  const publicGalleryFilter = "is_public = 1 AND provider IN ('gemini', 'openrouter')" + (resultRetentionMs > 0
+    ? " AND ((expires_at IS NOT NULL AND expires_at > ?) OR (expires_at IS NULL AND datetime(created_at, '+7 days') > datetime(?)))"
+    : '')
+  const listGallery = db.prepare(`SELECT thumbnail_file FROM results WHERE ${publicGalleryFilter} ORDER BY id DESC LIMIT ?`)
+  const findGalleryImage = db.prepare(`SELECT image_file, thumbnail_file FROM results WHERE thumbnail_file = ? AND ${publicGalleryFilter}`)
+  function galleryDates() {
     const current = now().toISOString()
-    const query = resultRetentionMs > 0
-      ? "SELECT id, thumbnail_file FROM results WHERE is_public = 1 AND provider IN ('gemini', 'openrouter') AND ((expires_at IS NOT NULL AND expires_at > ?) OR (expires_at IS NULL AND datetime(created_at, '+7 days') > datetime(?))) ORDER BY id DESC LIMIT ?"
-      : "SELECT id, thumbnail_file FROM results WHERE is_public = 1 AND provider IN ('gemini', 'openrouter') ORDER BY id DESC LIMIT ?"
-    const rows = resultRetentionMs > 0 ? db.prepare(query).all(current, current, limit) : db.prepare(query).all(limit)
-    res.json({ items: rows.map((row) => ({ thumbnailUrl: `/api/gallery/image/${encodeURIComponent(row.thumbnail_file)}` })) })
+    return resultRetentionMs > 0 ? [current, current] : []
+  }
+  function publicGalleryImage(file) {
+    if (!/^[a-zA-Z0-9._-]+-thumb\.webp$/.test(file)) return null
+    return findGalleryImage.get(file, ...galleryDates())
+  }
+  app.get('/api/gallery', (req, res) => {
+    const limit = Math.min(Math.max(Math.floor(Number(req.query.limit) || GALLERY_LIMIT), 1), GALLERY_LIMIT)
+    res.json({ items: listGallery.all(...galleryDates(), limit).map(galleryUrls) })
   })
   app.get('/api/gallery/image/:file', (req, res) => {
-    const current = now().toISOString()
-    const query = resultRetentionMs > 0
-      ? "SELECT thumbnail_file FROM results WHERE thumbnail_file = ? AND is_public = 1 AND provider IN ('gemini', 'openrouter') AND ((expires_at IS NOT NULL AND expires_at > ?) OR (expires_at IS NULL AND datetime(created_at, '+7 days') > datetime(?)))"
-      : "SELECT thumbnail_file FROM results WHERE thumbnail_file = ? AND is_public = 1 AND provider IN ('gemini', 'openrouter')"
-    const row = resultRetentionMs > 0 ? db.prepare(query).get(req.params.file, current, current) : db.prepare(query).get(req.params.file)
-    if (!row || !/^[a-zA-Z0-9._-]+-thumb\.webp$/.test(row.thumbnail_file)) return res.status(404).send('Gambar tidak ditemukan.')
+    const row = publicGalleryImage(req.params.file)
+    if (!row) return res.status(404).send('Gambar tidak ditemukan.')
     res.type('image/webp').set('Cache-Control', 'public, max-age=604800, immutable').sendFile(path.join(generatedDir, row.thumbnail_file))
+  })
+  app.get('/api/gallery/preview/:file', async (req, res) => {
+    const file = req.params.file
+    const row = publicGalleryImage(file)
+    res.set('Cache-Control', 'private, no-cache')
+    if (!row || !/^[a-zA-Z0-9._-]+\.(png|webp)$/.test(row.image_file)) return res.sendStatus(404)
+    if (previewCache.has(file)) return res.type('image/webp').send(previewCache.get(file))
+
+    // Coalesce requests for the same master and bound concurrent conversions on the kiosk VPS.
+    let pending = pendingPreviews.get(file)
+    if (!pending) {
+      if (pendingPreviews.size >= GALLERY_LIMIT) return res.redirect(302, galleryUrls(row).thumbnailUrl)
+      pending = sharp(path.join(generatedDir, row.image_file), { limitInputPixels: maxPixels })
+        .rotate().resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 90 }).toBuffer()
+        .finally(() => pendingPreviews.delete(file))
+      pendingPreviews.set(file, pending)
+    }
+    let preview
+    try { preview = await pending } catch { /* Older archives may retain only their thumbnail. */ }
+    if (!publicGalleryImage(file)) return res.sendStatus(404)
+    if (!preview) return res.redirect(302, galleryUrls(row).thumbnailUrl)
+    if (!previewCache.has(file) && previewCache.size >= GALLERY_LIMIT) previewCache.delete(previewCache.keys().next().value)
+    previewCache.set(file, preview)
+    res.type('image/webp').send(preview)
   })
 
   function resultAvailable(row) {
@@ -512,7 +549,7 @@ export function createApp(options = {}) {
       character: { id: row.character_id, name: character.name },
       scene: { id: row.scene_id, name: scene.name, location: scene.location, activity: scene.activity, place: scene.place, backgroundStyle: scene.backgroundStyle, backgroundId: scene.backgroundId, backgroundAssetId: scene.backgroundAssetId },
       imageUrl: `/api/download/${row.token}`,
-      thumbnailUrl: `/api/gallery/image/${encodeURIComponent(row.thumbnail_file)}`,
+      ...galleryUrls(row),
       qrUrl: `${publicBaseUrl}/api/download/${row.token}`,
       provider: row.provider,
       expiresIn: `${Math.max(0, Math.ceil((Date.parse(row.download_expires_at) - now().getTime()) / 1000))} detik`,
